@@ -1,0 +1,14 @@
+alerts_history.json
+income_cache.json
+names_cache.json
+dashboard_data.json
+watchlist.json
+auto_update.log
+*.log
+__pycache__/
+.lib/
+.temp/
+*.pyc
+qr.png
+start.bat
+使用说明.md

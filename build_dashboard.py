@@ -1,0 +1,410 @@
+# -*- coding: utf-8 -*-
+"""预警监控记录看板生成器（独立工程，只读不写任何监控程序文件）
+
+数据源（全部只读）：
+  - C:\\Users\\Paul\\Desktop\\信预\\alerts_history.json   监控记录
+  - C:\\Users\\Paul\\Desktop\\信预\\income_cache.json     收益缓存（程序算好的截止收益）
+  - C:\\Software\\tdx\\vipdoc\\{sh,sz,bj}\\lday\\*.day    通达信日线（算超额基准/自选收益）
+  - C:\\Software\\tdx\\T0002\\hq_cache\\gbbq            除权（自选股前复权用）
+输出：dashboard.html（单文件，手机直接打开）
+用法：python build_dashboard.py
+"""
+import json, os, struct, sys, datetime, collections
+sys.stdout.reconfigure(encoding="utf-8")
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ALERTS_DIR = r"C:\Users\Paul\Desktop\信预"
+TDX_VIPDOC = r"C:\Software\_tdx\vipdoc"
+TDX_T0002 = r"C:\Software\_tdx"
+TDX_HQ = r"C:\Software\_tdx\T0002\hq_cache"
+
+POOL_CN = {"LTY": "领头羊", "ZTMM": "涨停密码", "CDXG": "抄底选股",
+           "JDDB": "绝对底部", "QSHC": "强势回踩", "LZHM": "立抓黑马",
+           "DTLD": "顶天立地", "GJBL": "高净比例",
+           "zxg": "自选股", "tjg": "条件股",
+           "ZBSJXXXXXXTT_0": "抄底选股TT",
+           "ZBSJXXXXXX抄底选股月线_1": "抄底选股月线"}
+
+MARKET_PREFIX = (
+    ("sh", ("60", "68", "51", "58", "11", "90")),
+    ("sz", ("00", "30", "15", "16", "12", "20")),
+    ("bj", ("43", "83", "87", "92", "88", "40", "60")),
+)
+
+def market_of(code6):
+    for m, prefixes in MARKET_PREFIX:
+        if code6.startswith(prefixes):
+            return m
+    return None
+
+def load_day_file(market, code6):
+    p = os.path.join(TDX_VIPDOC, market, "lday", "%s%s.day" % (market, code6))
+    if not os.path.isfile(p):
+        return None
+    out = []
+    with open(p, "rb") as f:
+        raw = f.read()
+    for i in range(len(raw) // 32):
+        d, o, h, l, c = struct.unpack_from("<Iiiii", raw, i * 32)
+        out.append((d, o / 100.0, h / 100.0, l / 100.0, c / 100.0))
+    return out
+
+# ---------------- 上证指数基准 ----------------
+_idx_cache = None
+def index_series():
+    global _idx_cache
+    if _idx_cache is None:
+        rows = load_day_file("sh", "999999")
+        _idx_cache = {d: c for (d, o, h, l, c) in rows} if rows else {}
+    return _idx_cache
+
+def idx_on_or_after(yyyymmdd):
+    s = index_series()
+    if not s:
+        return None
+    d = yyyymmdd
+    for i in range(0, 400):
+        dd = d + i
+        if dd in s:
+            return dd, s[dd]
+    return None
+
+def parse_yyyymmdd(s):
+    return int(s.replace("-", ""))
+
+def fmt_d(yyyymmdd):
+    s = str(yyyymmdd)
+    return "%s-%s-%s" % (s[:4], s[4:6], s[6:8])
+
+# ---------------- 股票名称库（供自选股搜索选择） ----------------
+def _decode_name(b):
+    """从字段起始处解析 GBK 名称"""
+    s = b.split(b"\x00")[0]
+    if not s or len(s) > 20:
+        return None
+    for enc in ("gb18030", "gbk"):
+        try:
+            t = s.decode(enc).strip()
+        except Exception:
+            continue
+        if 1 <= len(t) <= 10:
+            ok = True
+            for ch in t:
+                if ch.isascii():
+                    if not (ch.isalnum() or ch in " *-+"):
+                        ok = False
+                        break
+                elif not ("\u4e00" <= ch <= "\u9fff" or ch in "ＡＢ"):
+                    ok = False
+                    break
+            if ok:
+                return t
+    return None
+
+def _scan_tnf(path):
+    """通达信 names 库：6位代码 + 偏移 30/31/32 处的 GBK 名称"""
+    if not os.path.isfile(path):
+        return {}
+    raw = open(path, "rb").read()
+    out, n, i = {}, len(raw), 0
+    while i < n - 60:
+        if (raw[i:i + 6].isdigit()
+                and (i == 0 or not raw[i - 1:i].isdigit())
+                and (i + 6 >= n or not raw[i + 6:i + 7].isdigit())):
+            if raw[max(0, i - 1):i] == b"\x00" or i < 8:
+                for k in (30, 31, 32, 33, 29):
+                    nm = _decode_name(raw[i + k:i + k + 20])
+                    if nm:
+                        out.setdefault(raw[i:i + 6].decode("ascii"), nm)
+                        break
+        i += 1
+    return out
+
+def _load_name_file():
+    """优先读工程内缓存，缺失或过期则从通达信重建"""
+    cache_p = os.path.join(BASE_DIR, "names_cache.json")
+    srcs = [os.path.join(TDX_HQ, f) for f in ("shs.tnf", "szs.tnf", "bjs.tnf")]
+    try:
+        if os.path.isfile(cache_p):
+            newest = max([os.path.getmtime(p) for p in srcs if os.path.isfile(p)] or [0])
+            if os.path.getmtime(cache_p) >= newest:
+                with open(cache_p, encoding="utf-8") as f:
+                    d = json.load(f)
+                if d:
+                    return d
+    except Exception:
+        pass
+    names = {}
+    for p in srcs:
+        names.update(_scan_tnf(p))
+    try:
+        with open(cache_p, "w", encoding="utf-8") as f:
+            json.dump(names, f, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        pass
+    return names
+
+STOCK_NAMES = _load_name_file()
+
+# ---------------- 读取监控记录 + 收益 ----------------
+hist = json.load(open(os.path.join(ALERTS_DIR, "alerts_history.json"), encoding="utf-8"))
+cache = json.load(open(os.path.join(ALERTS_DIR, "income_cache.json"), encoding="utf-8"))
+inc_items = cache.get("items", {})
+
+rows = []
+for day, lst in hist.get("days", {}).items():
+    indate = parse_yyyymmdd(day)
+    for r in lst:
+        code6 = str(r.get("code6", "")).zfill(6)
+        price = str(r.get("price", "")).strip()
+        key = "%s|%s|%s" % (code6, price, indate)
+        inc = inc_items.get(key)
+        try:
+            inc_v = float(str(inc).replace("%", "").replace("+", "")) if inc is not None else None
+        except Exception:
+            inc_v = None
+        pools = [p.strip() for p in str(r.get("pool", "")).split(";") if p.strip()]
+        rows.append({
+            "day": day, "dayi": indate, "code6": code6,
+            "name": r.get("name", ""), "pool": r.get("pool", ""),
+            "pools": pools, "price": price, "time": r.get("time", ""),
+            "inc": inc_v,
+        })
+
+print("监控记录:", len(rows), "条")
+
+# 基准与超额
+bench_rows = []
+for r in rows:
+    if r["inc"] is None:
+        continue
+    hit = idx_on_or_after(r["dayi"])
+    if not hit:
+        continue
+    d0, c0 = hit
+    last = index_series()
+    last_d = max(last.keys()) if last else None
+    last_c = last.get(last_d) if last else None
+    bench = (last_c - c0) / c0 * 100.0 if last_c else 0.0
+    r["bench"] = round(bench, 2)
+    r["excess"] = round(r["inc"] - bench, 2)
+    bench_rows.append(r)
+print("含超额收益记录:", len(bench_rows), "条")
+
+# ---------------- 日常统计 ----------------
+def stat_of(vals):
+    if not vals:
+        return {"n": 0}
+    s = sorted(vals)
+    n = len(s)
+    med = s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+    return {"n": n, "avg": round(sum(s) / n, 2), "med": round(med, 2),
+            "win": round(sum(1 for x in s if x > 0) / n * 100, 1),
+            "max": round(s[-1], 2), "min": round(s[0], 2)}
+
+# 按日
+by_day = collections.defaultdict(list)
+for r in bench_rows:
+    by_day[r["day"]].append(r)
+daily = []
+for d in sorted(by_day):
+    st = stat_of([r["inc"] for r in by_day[d]])
+    exs = [r["excess"] for r in by_day[d]]
+    stex = stat_of(exs)
+    daily.append({
+        "day": d, "n": st["n"], "avg": st.get("avg", 0), "win": st.get("win", 0),
+        "avg_ex": stex.get("avg", 0),
+        "mark_bulk": 0 if not any(True for _ in ()) else 0,
+    })
+
+# 重扫标记：同秒 >= 20 只
+for d in daily:
+    day = d["day"]
+    tc = collections.Counter((str(r["time"]).strip() or "空") for r in by_day[day])
+    bulk_sec = [t for t, c in tc.items() if c >= 20]
+    n_bulk = sum(c for t, c in tc.items() if c >= 20)
+    d["mark_bulk"] = 1 if bulk_sec else 0
+    d["bulk_n"] = n_bulk
+
+# 按策略（一票多策略各计一次）
+by_pool = collections.defaultdict(list)
+for r in bench_rows:
+    for p in r["pools"]:
+        by_pool[p].append(r)
+pools_stat = []
+for p, lst in by_pool.items():
+    st = stat_of([r["inc"] for r in lst])
+    exs = [r["excess"] for r in lst]
+    stex = stat_of(exs)
+    pools_stat.append({
+        "code": p, "cn": POOL_CN.get(p, p), "n": st["n"],
+        "avg": st.get("avg", 0), "win": st.get("win", 0),
+        "avg_ex": stex.get("avg", 0) if stex.get("n") else 0,
+    })
+pools_stat.sort(key=lambda x: -x["n"])
+
+# 按周（近 8 周）
+by_week = collections.defaultdict(list)
+for r in bench_rows:
+    dt = datetime.date(int(r["day"][:4]), int(r["day"][5:7]), int(r["day"][8:10]))
+    wk = dt.strftime("%G-W%V")
+    by_week[wk].append(r)
+weeks = []
+for w in sorted(by_week)[-8:]:
+    lst = by_week[w]
+    st = stat_of([r["inc"] for r in lst])
+    weeks.append({"week": w, "n": st["n"], "avg": st.get("avg", 0),
+                  "win": st.get("win", 0), "avg_ex": stat_of([r["excess"] for r in lst]).get("avg", 0)})
+
+# 个股明细（供搜索/浏览）：最新记录在前的全量（含无收益的）
+detail = []
+for r in sorted(rows, key=lambda x: (-x["dayi"], x["code6"])):
+    detail.append({
+        "day": r["day"], "code6": r["code6"], "name": r["name"],
+        "pool": " / ".join(POOL_CN.get(p, p) for p in r["pools"]),
+        "price": r["price"], "time": r["time"],
+        "inc": (round(r["inc"], 2) if r["inc"] is not None else None),
+        "excess": r.get("excess"),
+    })
+
+# ---------------- 自选股跟踪 ----------------
+# watchlist.json: [{"code6","name","add_date":"YYYY-MM-DD","note","inprice"?}]
+watchlist_path = os.path.join(BASE_DIR, "watchlist.json")
+if not os.path.exists(watchlist_path):
+    with open(watchlist_path, "w", encoding="utf-8") as f:
+        json.dump([], f, ensure_ascii=False, indent=2)
+
+def load_watchlist(path):
+    """读取自选列表；兼容记事本保存的 UTF-8 BOM，坏文件按空处理不中断生成"""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+watch = load_watchlist(watchlist_path)
+watch_out = []
+for w in watch:
+    code6 = str(w.get("code6", "")).zfill(6)
+    m = market_of(code6)
+    # 用日线直接算：加入日或之后首个交易日收盘 → 最新收盘
+    days = load_day_file(m, code6) if m else None
+    info = dict(w)
+    info["code6"] = code6
+    if days:
+        indate = parse_yyyymmdd(w.get("add_date", "2026-01-01"))
+        base = None
+        for d in days:
+            if d[0] >= indate:
+                base = d
+                break
+        # 加入日无行情（周末/节假日/未来日期）时，回退到该股最近一个交易日作为基准
+        if base is None:
+            past = [d for d in days if d[0] <= indate]
+            if past:
+                base = past[-1]
+                info["base_fallback"] = True
+        if base:
+            last = days[-1]
+            info["base_date"] = fmt_d(base[0])
+            info["base_close"] = base[4]
+            info["last_date"] = fmt_d(last[0])
+            info["last_close"] = last[4]
+            info["ret"] = round((last[4] - base[4]) / base[4] * 100, 2)
+            # 超额
+            info["bench_ret"] = None
+            hit = idx_on_or_after(base[0])
+            idx = index_series()
+            if hit and idx:
+                last_d = max(idx.keys())
+                bench = (idx[last_d] - hit[1]) / hit[1] * 100
+                info["bench_ret"] = round(bench, 2)
+                info["excess"] = round(info["ret"] - bench, 2)
+    watch_out.append(info)
+
+# ---------------- 汇总头部 ----------------
+idx = index_series()
+last_d = max(idx.keys()) if idx else None
+latest_day = max(hist.get("days", {}).keys()) if hist.get("days") else None
+overall = stat_of([r["inc"] for r in bench_rows])
+overall_ex = stat_of([r["excess"] for r in bench_rows])
+
+# 可交易个股代码前缀（按通达信目录区分）。用于剔除指数、板块指数、ETF/LOF、
+# 可转债、国债等非个股标的，避免自选股搜索里选到不可交易的代码。
+STOCK_PREFIX = {
+    "sh": ("600", "601", "603", "605", "688", "689", "900"),
+    "sz": ("000", "001", "002", "003", "300", "301", "302", "200", "201"),
+    "bj": ("430", "830", "831", "832", "833", "834", "835", "836", "837", "838",
+           "839", "870", "871", "872", "873", "874", "875", "876", "877", "878",
+           "879", "920"),
+}
+
+def is_stock_code(market, code6):
+    return code6.startswith(STOCK_PREFIX.get(market, ()))
+
+# ---------- 可添加的股票清单（有日线 -> 能算收益） ----------
+def build_universe():
+    """返回 [[code6, name], ...]，只保留 A/B 股个股且存在日线文件的标的"""
+    out = []
+    have = set()
+    for m in ("sh", "sz", "bj"):
+        d = os.path.join(TDX_VIPDOC, m, "lday")
+        if not os.path.isdir(d):
+            continue
+        for fn in os.listdir(d):
+            if not fn.lower().endswith(".day"):
+                continue
+            c = fn[2:-4]
+            if len(c) == 6 and c.isdigit() and is_stock_code(m, c):
+                have.add(c)
+    # 名称优先用通达信库，其次用监控记录里的名称
+    fallback = {}
+    for day, lst in hist.get("days", {}).items():
+        for r in lst:
+            if r.get("code6") and r.get("name"):
+                fallback[str(r["code6"]).zfill(6)] = r["name"]
+    for c in sorted(have):
+        nm = STOCK_NAMES.get(c) or fallback.get(c)
+        if nm:
+            out.append([c, nm])
+    return out
+
+UNIVERSE = build_universe()
+
+data = {
+    "gen": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    "first_day": min(hist.get("days", {}).keys()) if hist.get("days") else "",
+    "last_day": max(hist.get("days", {}).keys()) if hist.get("days") else "",
+    "last_d": fmt_d(last_d) if last_d else "",
+    "days_n": len(hist.get("days", {})),
+    "total": len(rows),
+    "unique": len(set(r["code6"] for r in rows)),
+    "overall": overall, "overall_ex": overall_ex,
+    "daily": daily, "pools": pools_stat, "weeks": weeks,
+    "detail": detail, "watch": watch_out,
+    "bulk_days": [d["day"] for d in daily if d["mark_bulk"]],
+    "pool_cn": POOL_CN,
+    "universe_n": len(UNIVERSE),
+}
+
+out_json = os.path.join(BASE_DIR, "dashboard_data.json")
+with open(out_json, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+
+# ---------- 注入模板生成 dashboard.html ----------
+tmpl_path = os.path.join(BASE_DIR, "dashboard_template.html")
+html_out = os.path.join(BASE_DIR, "dashboard.html")
+with open(tmpl_path, encoding="utf-8") as f:
+    tmpl = f.read()
+injected = tmpl.replace("__DATA__", json.dumps(data, ensure_ascii=False))
+injected = injected.replace("__UNIVERSE__", json.dumps(UNIVERSE, ensure_ascii=False, separators=(",", ":")))
+injected = injected.replace("__TODAY__", datetime.date.today().strftime("%Y-%m-%d"))
+with open(html_out, "w", encoding="utf-8") as f:
+    f.write(injected)
+
+print("数据已写入 dashboard_data.json")
+print("看板已生成 dashboard.html")
+print("自选股:", len(watch_out), "只")
+print("可选股票库:", len(UNIVERSE), "只")
+print("重扫标记日:", data["bulk_days"])

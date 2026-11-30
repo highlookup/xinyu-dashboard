@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>预警监控看板</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+html,body { background:#0d1117; color:#e6edf3; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; font-size:14px; overflow-x:hidden; max-width:100vw; }
+.wrap { max-width:720px; margin:0 auto; padding:12px 10px 40px; }
+.hdr { display:flex; align-items:baseline; justify-content:space-between; padding:8px 2px 10px; flex-wrap:wrap; gap:2px; }
+.hdr h1 { font-size:18px; color:#58a6ff; }
+.hdr .sub { font-size:10px; color:#8b949e; word-break:break-all; }
+.sec { margin-top:14px; }
+.sec-t { font-size:12px; color:#8b949e; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:2px;}
+.sec-t b { color:#e6edf3; font-size:13px; }
+.sec-t span { word-break:break-all; }
+/* 可折叠区块：点标题栏收起/展开，状态记在本机 */
+.sec.collapsible .sec-t { cursor:pointer; user-select:none; padding:8px 4px; margin:-8px -4px 4px;
+  border-radius:6px; -webkit-tap-highlight-color:transparent; }
+.sec.collapsible .sec-t:active { background:#161b22; }
+.sec.collapsible .sec-t span { margin-left:auto; }
+.sec.collapsible .sec-t::after { content:'▾'; font-size:10px; color:#484f58; margin-left:8px; flex:0 0 auto; }
+.sec.collapsible.collapsed .sec-t::after { content:'▸'; }
+.sec.collapsible.collapsed .sec-b { display:none; }
+.sec-hint { font-size:10px; color:#484f58; }
+.cards { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+.card { background:#161b22; border:1px solid #21262d; border-radius:10px; padding:10px 12px; }
+.card .k { font-size:11px; color:#8b949e; }
+.card .v { font-size:20px; font-weight:700; margin-top:2px; }
+.card .v2 { font-size:11px; color:#8b949e; margin-top:2px; }
+.up { color:#f85149; } .dn { color:#3fb950; } .dim{color:#8b949e}
+.tbl-scroll { overflow-x:auto; -webkit-overflow-scrolling:touch; }
+table { width:100%; border-collapse:collapse; background:#161b22; border:1px solid #21262d; border-radius:8px; }
+#dtbl table, #wtbl table { width:100%; }
+th { font-size:10px; color:#8b949e; font-weight:600; padding:6px 3px; background:#1c2128; text-align:center; position:sticky; top:0; white-space:nowrap; }
+td { font-size:11px; padding:5px 3px; border-top:1px solid #21262d; text-align:center; white-space:nowrap; }
+td.l,th.l { text-align:left; padding-left:8px; }
+/* 极窄屏（≤350px）压缩单元格留白，保证明细表 6 列不横滑 */
+@media (max-width:350px){
+  th { padding:6px 2px; }
+  td { padding:5px 2px; }
+  td.l,th.l { padding-left:5px; }
+  .act { min-width:20px; padding:3px 3px; font-size:10px; }
+}
+@media (max-width:330px){
+  th { font-size:9px; padding:6px 1px; }
+  td { font-size:10px; padding:5px 1px; }
+  td.l,th.l { padding-left:4px; }
+  .act { min-width:18px; padding:2px 2px; font-size:10px; }
+}
+td.mono { font-family:Consolas,monospace; }
+.badge { display:inline-block; font-size:10px; color:#d29922; border:1px solid #d29922; border-radius:4px; padding:0 4px; margin-left:4px; }
+.bar-wrap { height:4px; background:#21262d; border-radius:2px; margin-top:4px; overflow:hidden;}
+.bar { height:100%; border-radius:2px; }
+.tabs { display:flex; gap:6px; margin:8px 0 6px; flex-wrap:wrap;}
+.tab { font-size:10px; padding:4px 9px; border-radius:999px; background:#161b22; color:#8b949e; border:1px solid #21262d; white-space:nowrap; }
+.tab.on { background:#1f6feb; color:#fff; border-color:#1f6feb; }
+.search { width:100%; max-width:100%; padding:8px 10px; background:#161b22; border:1px solid #21262d; border-radius:8px; color:#e6edf3; font-size:13px; outline:none; margin:8px 0; }
+.foot { text-align:center; font-size:10px; color:#484f58; margin-top:18px; line-height:1.8; word-break:break-all; }
+.warn { background:#161b22; border:1px solid #21262d; border-left:3px solid #d29922; border-radius:8px; padding:8px 10px; font-size:11px; color:#8b949e; line-height:1.7; word-break:break-all; }
+.hint { color:#58a6ff; }
+.kv { display:flex; gap:6px; margin:8px 0; flex-wrap:wrap; }
+.kv input { flex:1 1 60px; min-width:0; padding:8px; background:#161b22; border:1px solid #21262d; border-radius:8px; color:#e6edf3; font-size:12px; }
+.kv button { flex:0 0 auto; padding:8px 14px; background:#238636; color:#fff; border:0; border-radius:8px; font-size:12px; }
+.kv.wio button { flex:1 1 0; }
+.kv.wio button.ghost { background:#21262d; color:#c9d1d9; border:1px solid #30363d; }
+/* 只读模式（GitHub Pages）提示条 */
+.modebar { background:#161b22; border:1px solid #21262d; border-left:3px solid #1f6feb; border-radius:8px;
+  padding:8px 10px; font-size:11px; color:#8b949e; line-height:1.7; margin:8px 0; word-break:break-all; }
+.modebar b { color:#e6edf3; }
+.modebar a { color:#58a6ff; text-decoration:none; }
+.empty { text-align:center; color:#484f58; padding:18px 0; font-size:12px; }
+.dayrow td { font-size:11px; }
+/* 明细表内「加自选」小按钮 */
+.act { display:inline-block; min-width:22px; padding:3px 4px; border-radius:6px; font-size:11px;
+  line-height:1.3; background:#1f6feb1a; color:#58a6ff; border:1px solid #1f6feb55; }
+.act:active { background:#1f6feb44; }
+.act.done { background:transparent; color:#3fb950; border-color:#3fb95033; }
+/* 自选股搜索选择器 */
+.picker { position:relative; margin:8px 0; }
+.picker input { width:100%; padding:10px 12px; background:#161b22; border:1px solid #21262d;
+  border-radius:8px; color:#e6edf3; font-size:13px; outline:none; }
+.picker input:focus { border-color:#1f6feb; }
+.plist { position:absolute; left:0; right:0; top:100%; margin-top:4px; background:#161b22;
+  border:1px solid #30363d; border-radius:8px; max-height:260px; overflow-y:auto;
+  z-index:50; box-shadow:0 8px 24px rgba(0,0,0,.6); display:none; }
+.plist.show { display:block; }
+.pitem { padding:9px 12px; font-size:12px; border-bottom:1px solid #21262d; display:flex;
+  justify-content:space-between; gap:8px; align-items:baseline; }
+.pitem:last-child { border-bottom:0; }
+.pitem:active, .pitem.hover { background:#1f6feb22; }
+.pitem .pc { font-family:Consolas,monospace; color:#8b949e; font-size:11px; }
+.pitem.sel { background:#1f6feb33; }
+.pitem mark { background:transparent; color:#58a6ff; font-weight:700; }
+.picked { display:flex; align-items:center; gap:8px; justify-content:space-between;
+  background:#1f6feb1a; border:1px solid #1f6feb55; border-radius:8px; padding:9px 12px;
+  font-size:13px; margin:8px 0; }
+.picked .x { color:#f85149; font-size:11px; padding:2px 8px; border:1px solid #f8514955;
+  border-radius:6px; }
+.pnote { font-size:11px; color:#6e7681; margin:6px 2px; }
+/* 点选后轻提示 */
+#toast { position:fixed; left:50%; bottom:28px; transform:translate(-50%, 16px);
+  background:#1f6feb; color:#fff; padding:10px 18px; border-radius:10px; font-size:13px;
+  opacity:0; pointer-events:none; transition:all .22s ease; z-index:999;
+  box-shadow:0 6px 20px rgba(0,0,0,.5); max-width:88vw; text-align:center; }
+#toast.show { opacity:1; transform:translate(-50%, 0); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hdr">
+    <h1>预警监控看板</h1>
+    <div class="sub" id="sub"></div>
+  </div>
+
+  <div class="warn" id="warnbox">
+    收益口径说明：<b>入池价→最新收盘</b>的截止收益（与程序监控记录一致）。入池价取信号触发时价格，含集合竞价时段参考价，并非可成交价；另有 4 天含策略池批量重扫记录（已标记）。解读胜率/均值时请结合口径谨慎看待。
+  </div>
+
+  <div class="sec">
+    <div class="sec-t"><b>总览</b><span id="range"></span></div>
+    <div class="cards" id="cards"></div>
+  </div>
+
+  <div class="sec collapsible" id="sec-pool">
+    <div class="sec-t"><b>按策略</b><span>样本 / 平均 / 胜率 / 超额</span></div>
+    <div class="sec-b">
+      <div class="tbl-scroll" id="pooltbl"></div>
+    </div>
+  </div>
+
+  <div class="sec collapsible" id="sec-day">
+    <div class="sec-t"><b>按日</b><span id="bulknote"></span></div>
+    <div class="sec-b">
+      <div class="tbl-scroll" id="daytbl" style="max-height:340px; overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <div class="sec collapsible" id="sec-detail">
+    <div class="sec-t"><b>个股明细</b><span id="dcount"></span></div>
+    <div class="sec-b">
+      <div class="tabs" id="ptabs"></div>
+      <input class="search" id="q" placeholder="搜索：代码 / 名称 / 策略" oninput="renderDetail()">
+      <div class="tbl-scroll" id="dtbl" style="max-height:420px; overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <div class="sec">
+    <div class="sec-t"><b>我的自选跟踪</b><span class="dim" id="wsub"></span></div>
+    <div class="pnote" id="wmode"></div>
+    <div class="picker">
+      <input id="w_q" placeholder="搜索股票，点选即加入自选" autocomplete="off"
+        oninput="pickSearch(this.value)" onfocus="pickSearch(this.value)">
+      <div class="plist" id="w_list"></div>
+    </div>
+    <div class="kv">
+      <input id="w_date" placeholder="加入日" inputmode="numeric" value="__TODAY__">
+      <span class="pnote" style="margin:0;align-self:center">默认今天，可改</span>
+    </div>
+    <div class="kv wio">
+      <button type="button" onclick="exportWatch()">导出自选</button>
+      <button type="button" class="ghost" onclick="document.getElementById('w_file').click()">导入自选</button>
+      <input type="file" id="w_file" accept=".json,application/json" style="display:none" onchange="importWatch(this)">
+    </div>
+    <div class="pnote" id="w_unote"></div>
+    <div id="wtbl" class="tbl-scroll"></div>
+    <div class="empty" id="wempty" style="display:none">暂无自选股。在上方搜索框输入代码或名称，点一下候选股票即加入自选（加入日默认今天，如需其他日期先改上面日期再点选），加入后每日重生成看板自动更新收益（加入日收盘→最新收盘，vs 上证）。</div>
+  </div>
+
+  <div class="foot">
+    数据：本地监控记录 + 通达信日线（只读） · 单文件，手机可直接打开<br>
+    <span id="foot_note">加自选后需在本机重跑生成脚本（或 start.bat）刷新收益</span>
+  </div>
+</div>
+
+<script>
+const D = __DATA__;
+const PCN = D.pool_cn || {};
+
+// ---------- 总览 ----------
+function pct(v, cls) { return v==null ? '<span class="dim">--</span>' : (v>0?'+':'')+v.toFixed(2)+'%'; }
+function cls(v){ return v==null?'dim':(v>0?'up':'dn'); }
+
+const o=D.overall, e=D.overall_ex;
+document.getElementById('sub').textContent = '生成 '+D.gen;
+document.getElementById('range').textContent = D.first_day+' ~ '+D.last_day+' · '+D.days_n+' 个交易日';
+document.getElementById('cards').innerHTML = [
+ card('总预警数', D.total, D.unique+' 只不同股票 · '+D.days_n+' 天'),
+ card('平均收益', pct(o.avg), '中位 '+pct(o.med)+' · 胜率 '+o.win+'%'),
+ card('平均超额(vs上证)', pct(e.avg), '跑赢率 '+e.win+'% · 中位 '+pct(e.med)),
+ card('极端分布', pct(o.max)+' ~ '+pct(o.min), '最好/最差单笔')
+].join('');
+function card(k,v,v2){ return '<div class="card"><div class="k">'+k+'</div><div class="v '+(String(v).indexOf('-')>=0?'dn':(v==D.total?'':'up'))+'">'+v+'</div><div class="v2">'+v2+'</div></div>'; }
+
+document.getElementById('bulknote').innerHTML = D.bulk_days.length?('含 <span style="color:#d29922">'+D.bulk_days.length+' 天</span>重扫标记（同秒≥20只）'):'';
+
+// ---------- 按策略 ----------
+let poolHtml = '<table><tr><th class="l">策略</th><th>样本</th><th>平均</th><th>胜率</th><th>超额</th></tr>';
+D.pools.forEach(p=>{
+  poolHtml += '<tr><td class="l">'+p.cn+'</td><td class="mono">'+p.n+'</td>'
+   +'<td class="'+cls(p.avg)+'">'+pct(p.avg)+'</td><td>'+p.win+'%</td>'
+   +'<td class="'+cls(p.avg_ex)+'">'+pct(p.avg_ex)+'</td></tr>';
+});
+poolHtml += '</table>';
+document.getElementById('pooltbl').innerHTML = poolHtml;
+
+// ---------- 按日 ----------
+let dh = '<table class="dayrow"><tr><th class="l">日期</th><th>只数</th><th>平均</th><th>胜率</th><th>超额</th></tr>';
+[...D.daily].reverse().forEach(d=>{
+  const mark = d.bulk? '<span class="badge">重扫</span>':'';
+  dh += '<tr><td class="l mono">'+d.day+mark+'</td><td class="mono">'+d.n+'</td>'
+   +'<td class="'+cls(d.avg)+'">'+pct(d.avg)+'</td><td>'+d.win+'%</td>'
+   +'<td class="'+cls(d.avg_ex)+'">'+pct(d.avg_ex)+'</td></tr>';
+});
+dh+='</table>';
+document.getElementById('daytbl').innerHTML = dh;
+
+// ---------- 自选状态（明细表也要用，必须在使用前声明） ----------
+const LS='watch_manual';
+let manual = [];
+try { manual = JSON.parse(localStorage.getItem(LS)||'[]'); } catch(e){ manual=[]; }
+
+// 已在自选里的记录键集合（代码+加入日）。同一只股票不同日期算不同记录。
+function watchKeys(){
+  const s = new Set();
+  (D.watch||[]).forEach(w=>s.add(String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10)));
+  manual.forEach(w=>s.add(String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10)));
+  return s;
+}
+// 只按代码集合（判断"这只股票是否已在自选里"，用于搜索候选标记）
+function watchCodes(){
+  const s = new Set();
+  (D.watch||[]).forEach(w=>s.add(String(w.code6).padStart(6,'0')));
+  manual.forEach(w=>s.add(String(w.code6).padStart(6,'0')));
+  return s;
+}
+
+// ---------- 个股明细 ----------
+let curPool='全部';
+function renderTabs(){
+  const names=['全部'].concat(D.pools.map(p=>p.cn));
+  document.getElementById('ptabs').innerHTML = names.map(n=>'<span class="tab'+(n===curPool?' on':'')+'" onclick="curPool=\''+n+'\';renderTabs();renderDetail()">'+n+'</span>').join('');
+}
+function renderDetail(){
+  const q=document.getElementById('q').value.trim().toLowerCase();
+  let rows=D.detail;
+  if(curPool!=='全部') rows=rows.filter(r=>r.pool.indexOf(curPool)>=0);
+  if(q) rows=rows.filter(r=>(r.code6+' '+r.name+' '+r.pool).toLowerCase().indexOf(q)>=0);
+  document.getElementById('dcount').textContent = '显示 '+rows.length+' / '+D.detail.length;
+  const have = watchKeys();
+  let h='<table><tr><th class="l">日期</th><th class="l">名称/入池价</th><th class="l">策略</th><th>收益</th><th>超额</th><th></th></tr>';
+  rows.slice(0,300).forEach(r=>{
+    const pools = r.pool.split(' / ');
+    const pshow = pools[0] + (pools.length>1? '<span style="color:#8b949e">+'+(pools.length-1)+'</span>':'');
+    const c6 = String(r.code6).padStart(6,'0');
+    const day = String(r.day).slice(0,10);
+    const on = have.has(c6+'@'+day);
+    const btn = on
+      ? '<span class="act done">✓</span>'
+      : '<span class="act" onclick="addFromDetail(\''+c6+'\',\''+day+'\')">＋</span>';
+    h+='<tr><td class="l mono" style="font-size:10px">'+r.day.slice(5)+'</td>'
+     +'<td class="l"><div>'+r.name+'</div><div class="dim mono" style="font-size:9px">'+r.price+'</div></td>'
+     +'<td class="l" style="font-size:10px">'+pshow+'</td>'
+     +'<td class="'+cls(r.inc)+'">'+(r.inc==null?'--':pct(r.inc))+'</td>'
+     +'<td class="'+cls(r.excess)+'">'+(r.excess==null?'--':pct(r.excess))+'</td>'
+     +'<td>'+btn+'</td></tr>';
+  });
+  if(!rows.length) h+='<tr><td colspan="6" style="padding:16px;color:#484f58">无匹配记录</td></tr>';
+  h+='</table>';
+  if(rows.length>300) h+='<div class="empty">仅显示前 300 条，可用搜索/筛选缩小范围</div>';
+  document.getElementById('dtbl').innerHTML=h;
+}
+
+// 从明细表点「＋」：以该条记录的日期作为加入日，加入自选
+// 同一只股票不同日期可各自加入，独立跟踪；同代码同日期视为已存在
+function addFromDetail(code6, day){
+  const nm = UMAP.get(code6) || '';
+  const d = String(day||'').slice(0,10);
+  const key = code6+'@'+d;
+  if(watchKeys().has(key)){
+    toast('这条已在自选里了：'+nm+' '+d);
+    return;
+  }
+  const rec = {code6:code6, name:nm, add_date:d, note:'明细加入'};
+  manual.push(rec);
+  localStorage.setItem(LS, JSON.stringify(manual));
+  renderWatch();
+  renderDetail();
+  toast('已加入 '+nm+'（'+d+'）');
+  saveWatch(code6, nm, d, 'add').then(r=>{
+    if(!r.ok){ alert(r.msg||'保存失败'); return; }
+    if(r.synced){ setTimeout(()=>location.reload(), 600); }
+  });
+}
+renderTabs(); renderDetail();
+
+// ---------- 自选同步 ----------
+// 两种运行环境，自动判断，无需人工切换：
+//   1) 本机模式：用 start.bat 选 2 或 3 打开（http://127.0.0.1 或局域网 http://192.168.x.x）
+//      -> 自选写进电脑的 watchlist.json，重算收益后刷新可见；已算好的记录左上角标「本机」
+//   2) 只读模式：GitHub Pages / 直接双击 dashboard.html
+//      -> 自选只存在本机浏览器（localStorage），不联网、不上传；用「导出自选」把文件带回电脑
+const IS_STATIC = !/^https?:$/.test(location.protocol) ||
+  /\.github\.io$/i.test(location.hostname);
+// 用 start.bat 选 2/3 打开时，模板会注入 ?local=1
+const IS_LOCAL = !IS_STATIC && (/[?&]local=1/.test(location.search) ||
+  /^(127\.0\.0\.1|localhost|192\.168\.|10\.)/.test(location.hostname));
+
+function saveWatch(code6, name, date, action){
+  if(!IS_LOCAL){
+    // 只读模式：仅存浏览器本地，不发起任何网络请求
+    return Promise.resolve({ok:true, synced:false, local:true, msg:'已保存在本机浏览器'});
+  }
+  return fetch('watch', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({code6:code6, name:name, add_date:date, action:action||'add'})
+  }).then(r=>r.json()).then(j=>{
+    j.synced = true;
+    return j;
+  }).catch(()=>({ok:true, synced:false, msg:'已保存到浏览器本地'}));
+}
+
+// 只读模式的说明条 + 导出/导入（把手机上加的自选带回电脑）
+(function(){
+  const bar = document.getElementById('wmode');
+  if(!bar) return;
+  if(IS_LOCAL){
+    bar.className='pnote';
+    bar.textContent='本机模式：加/删自选会写回电脑，并自动重算收益';
+    const fn=document.getElementById('foot_note');
+    if(fn) fn.textContent='加自选后会自动重算，稍等即可看到最新收益';
+  }else{
+    bar.className='modebar';
+    bar.innerHTML='<b>只读模式</b>（GitHub Pages）：这里的自选只保存在当前手机浏览器，不会上传、别人看不到。'
+      + '在外面随便加，回家后点「导出自选」存成文件，再用电脑打开本地看板点「导入自选」，两边就同步了。';
+    const fn=document.getElementById('foot_note');
+    if(fn) fn.textContent='本页为只读快照，每天收盘后自动更新 · 自选可导出后带到电脑';
+    const we=document.getElementById('wempty');
+    if(we) we.textContent='暂无自选股。在上方搜索框输入代码或名称，点一下候选股票即加入（加入日默认今天）。这里加的自选只存在本机浏览器，可点「导出自选」带回家用。';
+  }
+})();
+
+function exportWatch(){
+  // 合并「本机已算好」与「手机本地新增」，输出成可导入的 json
+  const key = w => String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10);
+  const seen = new Set();
+  const out = [];
+  (D.watch||[]).forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10), note:w.note||''}); } });
+  manual.forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10), note:w.note||''}); } });
+  if(!out.length){ toast('还没有自选，先加几只'); return; }
+  const blob = new Blob([JSON.stringify(out, null, 2)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'watchlist_'+todayStr()+'.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 3000);
+  toast('已导出 '+out.length+' 条自选');
+}
+
+function importWatch(input){
+  const f = input.files && input.files[0];
+  if(!f) return;
+  const rd = new FileReader();
+  rd.onload = function(){
+    let arr = [];
+    try{ arr = JSON.parse(String(rd.result)); }catch(e){ alert('文件格式不对，应为看板导出的 json'); input.value=''; return; }
+    if(!Array.isArray(arr)){ alert('文件内容不是自选列表'); input.value=''; return; }
+    let added = 0;
+    arr.forEach(w=>{
+      const c6 = String(w.code6||'').padStart(6,'0');
+      const d = String(w.add_date||'').slice(0,10);
+      if(!/^\d{6}$/.test(c6) || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+      if(watchKeys().has(c6+'@'+d)) return;
+      const nm = w.name || UMAP.get(c6) || '';
+      manual.push({code6:c6, name:nm, add_date:d, note:'导入'});
+      added++;
+    });
+    localStorage.setItem(LS, JSON.stringify(manual));
+    input.value='';
+    renderWatch(); renderDetail();
+    if(!added){ toast('没有新的自选（都已存在）'); return; }
+    toast('已导入 '+added+' 条');
+    if(IS_LOCAL){
+      Promise.all(manual.filter(w=>w.note==='导入').map(w=>saveWatch(w.code6, w.name, w.add_date, 'add')))
+        .then(()=>setTimeout(()=>location.reload(), 600));
+    }
+  };
+  rd.readAsText(f, 'utf-8');
+}
+
+const U = __UNIVERSE__ || [];
+const UMAP = new Map(U.map(x=>[x[0], x[1]]));
+
+document.getElementById('w_unote').textContent = '可选股库 '+U.length+' 只（有本地日线、能计算收益）';
+const wq = document.getElementById('w_q');
+const wlist = document.getElementById('w_list');
+
+function esc(s){ return String(s).replace(/[<>&"]/g, m=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[m])); }
+function markIt(text, q){
+  if(!q) return esc(text);
+  const i = text.toLowerCase().indexOf(q.toLowerCase());
+  if(i < 0) return esc(text);
+  return esc(text.slice(0,i)) + '<mark>' + esc(text.slice(i, i+q.length)) + '</mark>' + esc(text.slice(i+q.length));
+}
+
+var pickTimer = null;
+function pickSearch(raw){
+  const q = String(raw||'').trim().toLowerCase();
+  if(!q){ wlist.className='plist'; wlist.innerHTML=''; return; }
+  const out = [];
+  for(const it of U){
+    if(it[0].indexOf(q) >= 0 || String(it[1]).toLowerCase().indexOf(q) >= 0){
+      out.push(it);
+      if(out.length >= 40) break;
+    }
+  }
+  if(!out.length){
+    wlist.innerHTML = '<div class="pitem"><span style="color:#484f58">无匹配股票，换个代码或名称试试</span></div>';
+    wlist.className='plist show';
+    return;
+  }
+  // 候选右侧标记：按「代码+当前日期框」判断，同股换日期仍可加
+  let curDate = document.getElementById('w_date').value.trim();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(curDate)) curDate = todayStr();
+  const keys = watchKeys();
+  wlist.innerHTML = out.map(it=>{
+    const has = keys.has(it[0]+'@'+curDate);
+    const right = has ? '<span class="pc" style="color:#3fb950">已加</span>'
+                       : '<span class="pc" style="color:#58a6ff">＋加入</span>';
+    return '<div class="pitem" onclick="pickAdd(\''+it[0]+'\')">'
+      + '<span>'+markIt(it[1], q)+' <span class="pc">'+it[0]+'</span></span>'
+      + right + '</div>';
+  }).join('');
+  wlist.className='plist show';
+}
+
+// 点选即加入：加入日取输入框（默认今天），无需再点确认
+// 同一只股票不同日期可各自加入；同代码同日期视为已存在
+function pickAdd(code6){
+  const nm = UMAP.get(code6) || '';
+  let d = document.getElementById('w_date').value.trim();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(d)){
+    d = todayStr();
+    document.getElementById('w_date').value = d;
+  }
+  if(watchKeys().has(code6+'@'+d)){ toast('这条已在自选里了：'+nm+' '+d); wlist.className='plist'; return; }
+  manual.push({code6:code6, name:nm, add_date:d, note:'手动'});
+  localStorage.setItem(LS, JSON.stringify(manual));
+  wq.value=''; wlist.className='plist'; wlist.innerHTML='';
+  renderWatch();
+  renderDetail();
+  toast('已加入 '+nm+'（'+d+'）');
+  saveWatch(code6, nm, d, 'add').then(r=>{
+    if(!r.ok){ alert(r.msg||'保存失败'); return; }
+    if(r.synced){ setTimeout(()=>location.reload(), 600); }
+  });
+}
+
+function todayStr(){
+  const t=new Date();
+  return t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0')+'-'+String(t.getDate()).padStart(2,'0');
+}
+
+let toastTimer=null;
+function toast(msg){
+  let el=document.getElementById('toast');
+  if(!el){ el=document.createElement('div'); el.id='toast'; document.body.appendChild(el); }
+  el.textContent=msg; el.className='toast show';
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{ el.className='toast'; }, 1800);
+}
+
+document.addEventListener('click', function(ev){
+  if(!ev.target.closest || !ev.target.closest('.picker')){ wlist.className='plist'; }
+});
+
+// 删除：同一代码可能有多条记录，按「代码+加入日」精确删除
+function delWatch(code6, addDate){
+  const key = String(code6).padStart(6,'0')+'@'+String(addDate||'').slice(0,10);
+  const idx = manual.findIndex(w=>String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10)===key);
+  if(idx >= 0){
+    manual.splice(idx,1);
+    localStorage.setItem(LS, JSON.stringify(manual));
+  }
+  renderWatch();
+  renderDetail();
+  saveWatch(code6, '', addDate, 'remove').then(r=>{
+    if(r.synced && r.ok) setTimeout(()=>location.reload(), 500);
+  });
+}
+function renderWatch(){
+  const key = w => String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10);
+  const list=[];
+  const seen=new Set();
+  // 本机脚本产出的记录（已算好收益）优先
+  (D.watch||[]).forEach(w=>{ seen.add(key(w)); list.push(w); });
+  // 手机手动追加、且本机还没算出来的记录
+  manual.filter(w=>!seen.has(key(w)))
+        .forEach(w=>list.push(Object.assign({ret:null}, w)));
+  document.getElementById('wsub').textContent = IS_LOCAL
+    ? ('本机 '+((D.watch||[]).length)+' + 手机待算 '+manual.filter(w=>!seen.has(key(w))).length)
+    : ('共 '+list.length+' 条 · 仅存本机浏览器');
+  if(!list.length){ document.getElementById('wtbl').innerHTML=''; document.getElementById('wempty').style.display='block'; return; }
+  document.getElementById('wempty').style.display='none';
+  let h='<table><tr><th class="l">代码/名称</th><th>加入日</th><th>收益</th><th>vs上证</th><th></th></tr>';
+  list.forEach(w=>{
+    const c6 = String(w.code6).padStart(6,'0');
+    const fb = w.base_fallback ? '<span class="dim" style="font-size:9px">*</span>' : '';
+    const tag = w.note ? '<span class="dim" style="font-size:9px">'+w.note+'</span>' : '';
+    h+='<tr><td class="l">'+c6+' '+(w.name||'')+' '+tag+'</td>'
+     +'<td class="mono">'+(w.base_date||w.add_date||'')+fb+'</td>'
+     +'<td class="'+cls(w.ret)+'">'+(w.ret==null?'--':pct(w.ret))+'</td>'
+     +'<td class="'+cls(w.excess)+'">'+(w.excess==null?'--':pct(w.excess))+'</td>'
+     +'<td><span class="tab" onclick="delWatch(\''+c6+'\',\''+String(w.add_date||'').slice(0,10)+'\')" style="color:#f85149">删</span></td>'
+     +'</tr>';
+  });
+  h+='</table>';
+  if((D.watch||[]).some(x=>x.base_fallback)){
+    h+='<div class="empty" style="padding:6px 2px">* 加入日非交易日（周末/节假日），基准价取此前最近一个交易日收盘</div>';
+  }
+  document.getElementById('wtbl').innerHTML=h;
+}
+renderWatch();
+
+// ---------- 区块折叠（按策略 / 按日 / 个股明细）----------
+// 点标题栏收起或展开，状态记在本机浏览器，下次打开保持
+(function(){
+  const KEY='sec_collapsed';
+  let saved={};
+  try{ saved=JSON.parse(localStorage.getItem(KEY)||'{}'); }catch(e){ saved={}; }
+  function apply(id, el){
+    if(saved[id]) el.classList.add('collapsed');
+  }
+  function save(){
+    try{ localStorage.setItem(KEY, JSON.stringify(saved)); }catch(e){}
+  }
+  ['sec-pool','sec-day','sec-detail'].forEach(id=>{
+    const el=document.getElementById(id);
+    if(!el) return;
+    const bar=el.querySelector('.sec-t');
+    const body=el.querySelector('.sec-b');
+    if(!bar||!body) return;
+    apply(id, el);
+    bar.addEventListener('click', function(){
+      const now=el.classList.toggle('collapsed');
+      saved[id]=now;
+      save();
+      // 收起时清掉内部滚动位置，展开后从头看
+      if(!now){
+        const sc=body.querySelector('.tbl-scroll');
+        if(sc) sc.scrollTop=0;
+      }
+    });
+  });
+})();
+</script>
+</body>
+</html>
