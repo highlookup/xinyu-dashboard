@@ -368,9 +368,19 @@ function getToken(){ try{ return localStorage.getItem(LT_KEY)||''; }catch(e){ re
     var m = h.match(/[#&]token=([^&]+)/);
     if(!m) return;
     var tk = decodeURIComponent(m[1]).trim();
+    // 先抹掉地址栏里的令牌，无论是否采用都不留痕
     history.replaceState(null, '', location.pathname + location.search);
     if(!/^[A-Za-z0-9_]{20,}$/.test(tk)) return;
+    var old = '';
+    try{ old = localStorage.getItem(LT_KEY) || ''; }catch(e){}
+    // 已有令牌且与新的不同：必须经本人确认，防止误点他人链接被换掉令牌
+    if(old && old !== tk){
+      if(!confirm('本机已有一个同步令牌，扫码得到的令牌与它不同。\n\n确定要用新令牌覆盖吗？\n（如果不是你自己在电脑上生成的二维码，请点"取消"）')){
+        return;
+      }
+    }
     localStorage.setItem(LT_KEY, tk);
+    refreshTokenNote();
     // 存好后立刻向云端"拉+推"一次，让两边自选对齐（不阻塞页面）
     setTimeout(function(){ try{ gistPull(); }catch(e){} }, 400);
     setTimeout(function(){
