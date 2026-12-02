@@ -362,33 +362,49 @@ function getToken(){ try{ return localStorage.getItem(LT_KEY)||''; }catch(e){ re
 
 // 扫码自动填入：二维码承载 #token=xxxx，令牌只在 # 片段里，不会发到服务器、不进访问日志
 // 收到后立即存本机并从地址栏抹掉，避免留痕
-(function(){
-  try{
-    var h = location.hash || '';
-    var m = h.match(/[#&]token=([^&]+)/);
-    if(!m) return;
-    var tk = decodeURIComponent(m[1]).trim();
-    // 先抹掉地址栏里的令牌，无论是否采用都不留痕
-    history.replaceState(null, '', location.pathname + location.search);
-    if(!/^[A-Za-z0-9_]{20,}$/.test(tk)) return;
-    var old = '';
-    try{ old = localStorage.getItem(LT_KEY) || ''; }catch(e){}
-    // 已有令牌且与新的不同：必须经本人确认，防止误点他人链接被换掉令牌
-    if(old && old !== tk){
-      if(!confirm('本机已有一个同步令牌，扫码得到的令牌与它不同。\n\n确定要用新令牌覆盖吗？\n（如果不是你自己在电脑上生成的二维码，请点"取消"）')){
-        return;
-      }
-    }
-    localStorage.setItem(LT_KEY, tk);
-    refreshTokenNote();
-    // 存好后立刻向云端"拉+推"一次，让两边自选对齐（不阻塞页面）
-    setTimeout(function(){ try{ gistPull(); }catch(e){} }, 400);
-    setTimeout(function(){
-      var el = document.getElementById('toast');
-      if(el){ el.textContent = '令牌已自动填入，开始同步自选…'; el.className='toast show'; }
-    }, 700);
-  }catch(e){}
-})();
+// 扫码接收令牌：#token=xxx
+// 注意两点（实测踩过坑）：
+//  1) 只改 hash 不会重新加载页面，必须监听 hashchange，否则"看板已打开时扫码"无反应；
+//  2) 无论是否采用令牌，都要先把 hash 清掉，避免令牌留在地址栏/历史里。
+function consumeTokenHash(){
+  var h = '';
+  try{ h = location.hash || ''; }catch(e){ return false; }
+  var m = h.match(/[#&]token=([^&]+)/);
+  if(!m) return false;
+
+  var tk = '';
+  try{ tk = decodeURIComponent(m[1]).trim(); }catch(e){ tk = ''; }
+
+  // 先抹掉地址栏（用 location.hash='' 而非 replaceState：兼容性最好且一定触发）
+  try{ history.replaceState(null, '', location.pathname + location.search); }
+  catch(e){ try{ location.hash = ''; }catch(e2){} }
+
+  if(!/^[A-Za-z0-9_]{20,}$/.test(tk)) return false;
+
+  var old = '';
+  try{ old = localStorage.getItem(LT_KEY) || ''; }catch(e){}
+
+  // 已有不同令牌：必须本人确认，防止误点别人发来的链接把令牌换掉
+  if(old && old !== tk){
+    var ok = false;
+    try{
+      ok = confirm('本机已有一个同步令牌，扫码得到的令牌与它不同。\n\n确定要用新令牌覆盖吗？\n（如果不是你自己在电脑上生成的二维码，请点"取消"）');
+    }catch(e){ ok = false; }
+    if(!ok) return false;
+  }
+
+  try{ localStorage.setItem(LT_KEY, tk); }catch(e){ return false; }
+  try{ refreshTokenNote(); }catch(e){}
+
+  setTimeout(function(){ try{ gistPull(); }catch(e){} }, 400);
+  setTimeout(function(){
+    var el = document.getElementById('toast');
+    if(el){ el.textContent = '令牌已自动填入，开始同步自选…'; el.className='toast show'; }
+  }, 700);
+  return true;
+}
+consumeTokenHash();
+window.addEventListener('hashchange', function(){ consumeTokenHash(); });
 
 // 令牌状态提示 + 清除入口
 function refreshTokenNote(){
