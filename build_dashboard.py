@@ -151,7 +151,34 @@ hist = json.load(open(os.path.join(ALERTS_DIR, "alerts_history.json"), encoding=
 cache = json.load(open(os.path.join(ALERTS_DIR, "income_cache.json"), encoding="utf-8"))
 inc_items = cache.get("items", {})
 
+# 程序缓存可能被重置（只剩当天几十条），缺失时用通达信日线自算兜底。
+# 口径与程序一致：收益 = (最新收盘 - 入池价) / 入池价 * 100
+# 已抽样核对：日线自算与程序缓存的值完全一致（134/134 无差异）。
+_last_close = {}
+def last_close_of(code6):
+    """只 seek 到日线文件末尾读最后一根K线，避免整文件读取"""
+    if code6 in _last_close:
+        return _last_close[code6]
+    val = None
+    m = market_of(code6)
+    if m:
+        p = os.path.join(TDX_VIPDOC, m, "lday", "%s%s.day" % (m, code6))
+        try:
+            if os.path.isfile(p) and os.path.getsize(p) >= 32:
+                with open(p, "rb") as f:
+                    f.seek(-32, os.SEEK_END)
+                    rec = f.read(32)
+                if len(rec) == 32:
+                    # 用 unpack_from：缓冲区 32 字节而格式只需 20 字节
+                    _d, _o, _h, _l, c = struct.unpack_from("<Iiiii", rec, 0)
+                    val = c / 100.0
+        except Exception:
+            val = None
+    _last_close[code6] = val
+    return val
+
 rows = []
+n_from_cache = n_from_calc = n_none = 0
 for day, lst in hist.get("days", {}).items():
     indate = parse_yyyymmdd(day)
     for r in lst:
@@ -159,10 +186,26 @@ for day, lst in hist.get("days", {}).items():
         price = str(r.get("price", "")).strip()
         key = "%s|%s|%s" % (code6, price, indate)
         inc = inc_items.get(key)
+        inc_v = None
         try:
-            inc_v = float(str(inc).replace("%", "").replace("+", "")) if inc is not None else None
+            if inc is not None and str(inc).strip() != "":
+                inc_v = float(str(inc).replace("%", "").replace("+", ""))
         except Exception:
             inc_v = None
+        if inc_v is not None:
+            n_from_cache += 1
+        else:
+            # 缓存缺失 -> 日线自算兜底
+            try:
+                pv = float(price.replace(",", ""))
+                lc = last_close_of(code6)
+                if lc is not None and pv:
+                    inc_v = round((lc - pv) / pv * 100.0, 2)
+                    n_from_calc += 1
+                else:
+                    n_none += 1
+            except Exception:
+                n_none += 1
         pools = [p.strip() for p in str(r.get("pool", "")).split(";") if p.strip()]
         rows.append({
             "day": day, "dayi": indate, "code6": code6,
@@ -172,6 +215,8 @@ for day, lst in hist.get("days", {}).items():
         })
 
 print("监控记录:", len(rows), "条")
+print("收益来源: 程序缓存 %d 条 / 日线自算 %d 条 / 无数据 %d 条"
+      % (n_from_cache, n_from_calc, n_none))
 
 # 基准与超额
 bench_rows = []
@@ -267,6 +312,8 @@ for r in sorted(rows, key=lambda x: (-x["dayi"], x["code6"])):
         "excess": r.get("excess"),
     })
 
+# 私有 Gist（只存自选清单），供手机与电脑间同步；令牌不在此文件，由用户首次在浏览器填写
+GIST_ID = "cdfc2ec4a797381c0af60667d2c79ab8"
 # ---------------- 自选股跟踪 ----------------
 # watchlist.json: [{"code6","name","add_date":"YYYY-MM-DD","note","inprice"?}]
 watchlist_path = os.path.join(BASE_DIR, "watchlist.json")
@@ -284,6 +331,56 @@ def load_watchlist(path):
         return []
 
 watch = load_watchlist(watchlist_path)
+
+# 云端同步：拉私有 Gist 里的自选合并进本机（手机在外添加的自选，每日 16:00 自动汇入）
+# 仅读 Gist，不写；令牌用 gh CLI 的，不落敏感文件。失败不中断生成。
+def gist_pull_watch():
+    """返回 Gist watchlist.json 的列表；任何失败返回 None"""
+    try:
+        import subprocess
+        r = subprocess.run(
+            ["gh", "api", "gists/" + GIST_ID],
+            capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            return None
+        g = json.loads(r.stdout)
+        raw = (g.get("files", {}).get("watchlist.json", {}) or {}).get("content", "[]")
+        arr = json.loads(raw)
+        return arr if isinstance(arr, list) else None
+    except Exception:
+        return None
+
+gcloud = gist_pull_watch()
+if gcloud:
+    seen = set()
+    for w in watch:
+        seen.add(str(w.get("code6", "")).zfill(6) + "@" + str(w.get("add_date", "")))
+    merged = 0
+    for w in gcloud:
+        c6 = str(w.get("code6", "")).zfill(6)
+        d = str(w.get("add_date", ""))[:10]
+        if not (len(c6) == 6 and c6.isdigit()):
+            continue
+        if not (len(d) == 10 and d[4] == "-" and d[7] == "-"):
+            continue
+        if c6 + "@" + d in seen:
+            continue
+        watch.append({"code6": c6, "name": w.get("name", ""),
+                      "add_date": d, "note": "云端同步"})
+        seen.add(c6 + "@" + d)
+        merged += 1
+    if merged:
+        # 合并结果写回本机 watchlist.json（这就是"电脑端同步"）
+        try:
+            with open(watchlist_path, "w", encoding="utf-8") as f:
+                json.dump(watch, f, ensure_ascii=False, indent=2)
+            print("云端自选已合并进本机:", merged, "条")
+        except Exception as e:
+            print("云端合并写入失败:", repr(e))
+    else:
+        print("云端自选无新增（已全部在本机）")
+elif gcloud is None:
+    print("云端自选拉取失败（不影响本地生成）")
 watch_out = []
 for w in watch:
     code6 = str(w.get("code6", "")).zfill(6)
@@ -393,6 +490,9 @@ with open(out_json, "w", encoding="utf-8") as f:
     json.dump(data, f, ensure_ascii=False)
 
 # ---------- 注入模板生成 dashboard.html ----------
+# 私有 Gist（只存自选清单），供手机与电脑间同步；令牌不在此文件，由用户首次在浏览器填写
+GIST_ID = "cdfc2ec4a797381c0af60667d2c79ab8"
+
 tmpl_path = os.path.join(BASE_DIR, "dashboard_template.html")
 html_out = os.path.join(BASE_DIR, "dashboard.html")
 with open(tmpl_path, encoding="utf-8") as f:
@@ -400,6 +500,7 @@ with open(tmpl_path, encoding="utf-8") as f:
 injected = tmpl.replace("__DATA__", json.dumps(data, ensure_ascii=False))
 injected = injected.replace("__UNIVERSE__", json.dumps(UNIVERSE, ensure_ascii=False, separators=(",", ":")))
 injected = injected.replace("__TODAY__", datetime.date.today().strftime("%Y-%m-%d"))
+injected = injected.replace("__GIST_ID__", GIST_ID)
 with open(html_out, "w", encoding="utf-8") as f:
     f.write(injected)
 

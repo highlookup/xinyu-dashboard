@@ -159,10 +159,16 @@ td.mono { font-family:Consolas,monospace; }
       <span class="pnote" style="margin:0;align-self:center">默认今天，可改</span>
     </div>
     <div class="kv wio">
-      <button type="button" onclick="exportWatch()">导出自选</button>
+      <button type="button" onclick="gistPull()">从云端同步</button>
+      <button type="button" onclick="gistPush()">同步到云端</button>
+    </div>
+    <div class="kv wio">
+      <button type="button" class="ghost" onclick="exportWatch()">导出自选</button>
       <button type="button" class="ghost" onclick="document.getElementById('w_file').click()">导入自选</button>
       <input type="file" id="w_file" accept=".json,application/json" style="display:none" onchange="importWatch(this)">
     </div>
+    <div class="pnote" id="token_note"></div>
+    <div class="pnote" id="gist_note"></div>
     <div class="pnote" id="w_unote"></div>
     <div id="wtbl" class="tbl-scroll"></div>
     <div class="empty" id="wempty" style="display:none">暂无自选股。在上方搜索框输入代码或名称，点一下候选股票即加入自选（加入日默认今天，如需其他日期先改上面日期再点选），加入后每日重生成看板自动更新收益（加入日收盘→最新收盘，vs 上证）。</div>
@@ -309,7 +315,11 @@ const IS_LOCAL = !IS_STATIC && (/[?&]local=1/.test(location.search) ||
 
 function saveWatch(code6, name, date, action){
   if(!IS_LOCAL){
-    // 只读模式：仅存浏览器本地，不发起任何网络请求
+    // 只读模式：仅存浏览器本地，不发起任何网络请求（除非已配置同步令牌）
+    if(getToken()){
+      // 已配置令牌 -> 后台静默同步到私有 Gist，无需手动点
+      setTimeout(function(){ gistPushSilent(); }, 150);
+    }
     return Promise.resolve({ok:true, synced:false, local:true, msg:'已保存在本机浏览器'});
   }
   return fetch('watch', {
@@ -333,14 +343,178 @@ function saveWatch(code6, name, date, action){
     if(fn) fn.textContent='加自选后会自动重算，稍等即可看到最新收益';
   }else{
     bar.className='modebar';
-    bar.innerHTML='<b>只读模式</b>（GitHub Pages）：这里的自选只保存在当前手机浏览器，不会上传、别人看不到。'
-      + '在外面随便加，回家后点「导出自选」存成文件，再用电脑打开本地看板点「导入自选」，两边就同步了。';
+    bar.innerHTML='<b>在线只读快照</b>（GitHub Pages）：自选会存本机浏览器，并自动同步到你的私有 Gist（需先配置令牌）。'
+      + '令牌只需配置一次：在电脑上打开「令牌设置」生成二维码，手机扫一下即自动填入，全程不用手打。';
     const fn=document.getElementById('foot_note');
-    if(fn) fn.textContent='本页为只读快照，每天收盘后自动更新 · 自选可导出后带到电脑';
+    if(fn) fn.textContent='本页为在线快照，每天收盘后自动更新 · 自选可同步到私有 Gist 后在电脑端取回';
     const we=document.getElementById('wempty');
-    if(we) we.textContent='暂无自选股。在上方搜索框输入代码或名称，点一下候选股票即加入（加入日默认今天）。这里加的自选只存在本机浏览器，可点「导出自选」带回家用。';
+    if(we) we.textContent='暂无自选股。在上方搜索框输入代码或名称，点一下候选股票即加入（加入日默认今天）。加完会自动同步到云端，回家在电脑端即可看到。';
   }
 })();
+
+// ---------------- 私有 Gist 自选同步 ----------------
+// 只存自选清单，仓库私有，只有拿得到令牌的人能读。令牌只存在本机浏览器，不上传。
+const GIST_ID  = '__GIST_ID__';
+const GIST_FN  = 'watchlist.json';
+const LT_KEY   = 'gh_sync_token';
+
+function getToken(){ try{ return localStorage.getItem(LT_KEY)||''; }catch(e){ return ''; } }
+
+// 扫码自动填入：二维码承载 #token=xxxx，令牌只在 # 片段里，不会发到服务器、不进访问日志
+// 收到后立即存本机并从地址栏抹掉，避免留痕
+(function(){
+  try{
+    var h = location.hash || '';
+    var m = h.match(/[#&]token=([^&]+)/);
+    if(!m) return;
+    var tk = decodeURIComponent(m[1]).trim();
+    history.replaceState(null, '', location.pathname + location.search);
+    if(!/^[A-Za-z0-9_]{20,}$/.test(tk)) return;
+    localStorage.setItem(LT_KEY, tk);
+    // 存好后立刻向云端"拉+推"一次，让两边自选对齐（不阻塞页面）
+    setTimeout(function(){ try{ gistPull(); }catch(e){} }, 400);
+    setTimeout(function(){
+      var el = document.getElementById('toast');
+      if(el){ el.textContent = '令牌已自动填入，开始同步自选…'; el.className='toast show'; }
+    }, 700);
+  }catch(e){}
+})();
+
+// 令牌状态提示 + 清除入口
+function refreshTokenNote(){
+  var n = document.getElementById('token_note');
+  if(!n) return;
+  var t = getToken();
+  if(t){
+    n.innerHTML = '<span style="color:#3fb950">✓ 已配置同步令牌</span> · 加/删自选会自动同步到云端 '
+      + '<span style="color:#58a6ff;cursor:pointer" onclick="clearToken()">[清除令牌]</span>';
+  }else{
+    n.innerHTML = '<span style="color:#d29922">未配置同步令牌</span> · 手机自选暂只存本机；扫电脑上的二维码可一键填入';
+  }
+}
+refreshTokenNote();
+
+function clearToken(){
+  if(!confirm('清除本机保存的同步令牌？清除后自选不再自动同步到云端（已同步的云端记录不会丢）。')) return;
+  try{ localStorage.removeItem(LT_KEY); }catch(e){}
+  refreshTokenNote();
+  var g = document.getElementById('gist_note');
+  if(g){ g.textContent='令牌已清除'; g.style.color='#8b949e'; }
+}
+
+function askToken(){
+  let t = getToken();
+  if(t) return t;
+  t = (prompt('首次使用需填一次同步令牌（GitHub Personal Access Token，勾选 gist 权限）。\n推荐：在电脑上打开「令牌设置」生成二维码，手机扫一下即可自动填入。\n也可手动粘贴到这里。只存在本机浏览器，不会上传。')||'').trim();
+  if(!t) return '';
+  try{ localStorage.setItem(LT_KEY, t); }catch(e){}
+  refreshTokenNote();
+  return t;
+}
+
+function gistNote(msg, bad){
+  const n = document.getElementById('gist_note');
+  if(!n) return;
+  n.textContent = msg;
+  n.style.color = bad ? '#f85149' : '#3fb950';
+  if(!bad) setTimeout(()=>{ if(n.textContent===msg){ n.textContent=''; n.style.color=''; } }, 4000);
+}
+
+function ghFetch(url, opts, token){
+  opts = opts || {};
+  opts.headers = Object.assign({
+    'Authorization':'Bearer '+token,
+    'Accept':'application/vnd.github+json'
+  }, opts.headers||{});
+  return fetch(url, opts).then(r=>{
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    return r.json();
+  });
+}
+
+// 读云端自选 -> 合并进本机并刷新显示
+function gistPull(){
+  const t = askToken();
+  if(!t){ gistNote('未填令牌，已取消', true); return; }
+  gistNote('正在从云端读取…');
+  ghFetch('https://api.github.com/gists/'+GIST_ID, {}, t)
+    .then(g=>{
+      const f = g.files && g.files[GIST_FN];
+      const raw = f ? f.content : '[]';
+      let arr = [];
+      try{ arr = JSON.parse(raw); }catch(e){ arr = []; }
+      if(!Array.isArray(arr)) arr = [];
+      let added = 0;
+      arr.forEach(w=>{
+        const c6 = String(w.code6||'').padStart(6,'0');
+        const d = String(w.add_date||'').slice(0,10);
+        if(!/^\d{6}$/.test(c6) || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+        if(watchKeys().has(c6+'@'+d)) return;
+        manual.push({code6:c6, name:w.name || UMAP.get(c6) || '', add_date:d, note:'云端'});
+        added++;
+      });
+      try{ localStorage.setItem(LS, JSON.stringify(manual)); }catch(e){}
+      renderWatch(); renderDetail();
+      gistNote(added ? ('云端读取完成，新增 '+added+' 条') : '云端读取完成，没有新自选');
+      if(IS_LOCAL && added){
+        // 本机模式：把新增的写回 watchlist.json 并重算收益
+        Promise.all(manual.filter(w=>w.note==='云端')
+          .map(w=>saveWatch(w.code6, w.name, w.add_date, 'add')))
+          .then(()=>setTimeout(()=>location.reload(), 800));
+      }else if(added && !IS_STATIC){
+        // 本地 serve.py 模式（未带 local 参数）也写回
+        Promise.all(manual.filter(w=>w.note==='云端')
+          .map(w=>saveWatch(w.code6, w.name, w.add_date, 'add')))
+          .then(()=>setTimeout(()=>location.reload(), 800));
+      }
+    })
+    .catch(e=>gistNote('读取失败：'+e.message+'（令牌可能无效或没勾 gist 权限）', true));
+}
+
+// 把本机自选合并后写到云端
+function gistPush(){
+  const t = askToken();
+  if(!t){ gistNote('未填令牌，已取消', true); return; }
+  const key = w => String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10);
+  const seen = new Set();
+  const out = [];
+  (D.watch||[]).forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)}); } });
+  manual.forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)}); } });
+  if(!out.length){ gistNote('还没有自选，先加几只再同步', true); return; }
+  gistNote('正在上传 '+out.length+' 条…');
+  const body = { files: {} };
+  body.files[GIST_FN] = { content: JSON.stringify(out, null, 2) };
+  ghFetch('https://api.github.com/gists/'+GIST_ID, {
+    method:'PATCH',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body)
+  }, t)
+    .then(()=>gistNote('已同步到云端，共 '+out.length+' 条'))
+    .catch(e=>gistNote('上传失败：'+e.message+'（令牌可能无效或没勾 gist 权限）', true));
+}
+
+// 加/删自选后的静默同步：不弹提示，失败也不打扰
+function gistPushSilent(){
+  const t = getToken();
+  if(!t) return;
+  const key = w => String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10);
+  const seen = new Set();
+  const out = [];
+  (D.watch||[]).forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)}); } });
+  manual.forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)}); } });
+  if(!out.length) return;
+  const body = { files: {} };
+  body.files[GIST_FN] = { content: JSON.stringify(out, null, 2) };
+  ghFetch('https://api.github.com/gists/'+GIST_ID, {
+    method:'PATCH',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(body)
+  }, t).then(function(){
+    gistNote('已自动同步到云端（'+out.length+' 条）');
+  }).catch(function(e){
+    gistNote('自动同步失败：'+e.message, true);
+  });
+}
 
 function exportWatch(){
   // 合并「本机已算好」与「手机本地新增」，输出成可导入的 json
