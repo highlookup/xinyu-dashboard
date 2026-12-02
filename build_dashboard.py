@@ -334,23 +334,58 @@ watch = load_watchlist(watchlist_path)
 
 # 云端同步：拉私有 Gist 里的自选合并进本机（手机在外添加的自选，每日 16:00 自动汇入）
 # 仅读 Gist，不写；令牌用 gh CLI 的，不落敏感文件。失败不中断生成。
-def gist_pull_watch():
-    """返回 Gist watchlist.json 的列表；任何失败返回 None"""
+# 同时读取 Gist 里的「已删清单」（watchlist_deleted.json）：手机/电脑删掉的自选，
+# 云端会记一笔，构建时据此把它们从本机 watchlist.json 里移除，否则会"删了又回来"。
+GIST_DEL_FN = "watchlist_deleted.json"
+
+def gist_pull_files():
+    """一次拉取 Gist，返回 (自选列表, 已删键列表)；任何失败返回 (None, [])"""
     try:
         import subprocess
         r = subprocess.run(
             ["gh", "api", "gists/" + GIST_ID],
             capture_output=True, text=True, timeout=30)
         if r.returncode != 0:
-            return None
+            return None, []
         g = json.loads(r.stdout)
-        raw = (g.get("files", {}).get("watchlist.json", {}) or {}).get("content", "[]")
+        files = g.get("files", {}) or {}
+        raw = (files.get("watchlist.json", {}) or {}).get("content", "[]")
         arr = json.loads(raw)
-        return arr if isinstance(arr, list) else None
+        watch = arr if isinstance(arr, list) else None
+        dels = []
+        dcontent = (files.get(GIST_DEL_FN, {}) or {}).get("content", "")
+        if dcontent:
+            try:
+                darr = json.loads(dcontent)
+                if isinstance(darr, list):
+                    dels = [str(x) for x in darr if x]
+            except Exception:
+                dels = []
+        return watch, dels
     except Exception:
-        return None
+        return None, []
 
-gcloud = gist_pull_watch()
+gcloud, gdeleted = gist_pull_files()
+
+# 先按云端已删清单，从本机自选里剔除（跨端删除真正生效）
+if gdeleted:
+    delset = set(gdeleted)
+    before_n = len(watch)
+    keep = []
+    for w in watch:
+        k = str(w.get("code6", "")).zfill(6) + "@" + str(w.get("add_date", ""))[:10]
+        if k in delset:
+            continue
+        keep.append(w)
+    if len(keep) != before_n:
+        watch = keep
+        try:
+            with open(watchlist_path, "w", encoding="utf-8") as f:
+                json.dump(watch, f, ensure_ascii=False, indent=2)
+            print("按云端删除清单移除本机自选:", before_n - len(keep), "条")
+        except Exception as e:
+            print("移除已删自选写入失败:", repr(e))
+
 if gcloud:
     seen = set()
     for w in watch:
@@ -364,6 +399,8 @@ if gcloud:
         if not (len(d) == 10 and d[4] == "-" and d[7] == "-"):
             continue
         if c6 + "@" + d in seen:
+            continue
+        if gdeleted and (c6 + "@" + d) in set(gdeleted):
             continue
         watch.append({"code6": c6, "name": w.get("name", ""),
                       "add_date": d, "note": "云端同步"})

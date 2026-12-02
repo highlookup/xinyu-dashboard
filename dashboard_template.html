@@ -224,21 +224,33 @@ document.getElementById('daytbl').innerHTML = dh;
 
 // ---------- 自选状态（明细表也要用，必须在使用前声明） ----------
 const LS='watch_manual';
+const LS_DEL='watch_deleted';
 let manual = [];
 try { manual = JSON.parse(localStorage.getItem(LS)||'[]'); } catch(e){ manual=[]; }
+
+// 「已删清单」：记录在本机浏览器删掉的自选（代码@加入日）。
+// 页面里的 D.watch 是生成看板时写进去的静态数据，前端改不动，
+// 所以删除只能记在本机浏览器；渲染时跳过这些键，避免"删了又回来"。
+// 注意：云端 Gist 也要同步删掉，否则次日电脑构建会把它合并回来。
+let delSet = new Set();
+try { delSet = new Set(JSON.parse(localStorage.getItem(LS_DEL)||'[]')); } catch(e){ delSet = new Set(); }
+function saveDelSet(){
+  try{ localStorage.setItem(LS_DEL, JSON.stringify(Array.from(delSet))); }catch(e){}
+}
+function wkey(w){ return String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10); }
 
 // 已在自选里的记录键集合（代码+加入日）。同一只股票不同日期算不同记录。
 function watchKeys(){
   const s = new Set();
-  (D.watch||[]).forEach(w=>s.add(String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10)));
-  manual.forEach(w=>s.add(String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10)));
+  (D.watch||[]).forEach(w=>{ const k=wkey(w); if(!delSet.has(k)) s.add(k); });
+  manual.forEach(w=>{ const k=wkey(w); if(!delSet.has(k)) s.add(k); });
   return s;
 }
 // 只按代码集合（判断"这只股票是否已在自选里"，用于搜索候选标记）
 function watchCodes(){
   const s = new Set();
-  (D.watch||[]).forEach(w=>s.add(String(w.code6).padStart(6,'0')));
-  manual.forEach(w=>s.add(String(w.code6).padStart(6,'0')));
+  (D.watch||[]).forEach(w=>{ if(!delSet.has(wkey(w))) s.add(String(w.code6).padStart(6,'0')); });
+  manual.forEach(w=>{ if(!delSet.has(wkey(w))) s.add(String(w.code6).padStart(6,'0')); });
   return s;
 }
 
@@ -291,6 +303,8 @@ function addFromDetail(code6, day){
   const rec = {code6:code6, name:nm, add_date:d, note:'明细加入'};
   manual.push(rec);
   localStorage.setItem(LS, JSON.stringify(manual));
+  // 之前若删过这一条，重新加入时要从已删清单移除，否则仍会被跳过
+  if(delSet.has(key)){ delSet.delete(key); saveDelSet(); }
   renderWatch();
   renderDetail();
   toast('已加入 '+nm+'（'+d+'）');
@@ -356,6 +370,7 @@ function saveWatch(code6, name, date, action){
 // 只存自选清单，仓库私有，只有拿得到令牌的人能读。令牌只存在本机浏览器，不上传。
 const GIST_ID  = '__GIST_ID__';
 const GIST_FN  = 'watchlist.json';
+const GIST_DEL_FN = 'watchlist_deleted.json';
 const LT_KEY   = 'gh_sync_token';
 
 function getToken(){ try{ return localStorage.getItem(LT_KEY)||''; }catch(e){ return ''; } }
@@ -428,6 +443,17 @@ function clearToken(){
   if(g){ g.textContent='令牌已清除'; g.style.color='#8b949e'; }
 }
 
+// 误删恢复：清空本机「已删清单」，把删掉的自选重新显示出来
+function restoreDeleted(){
+  if(!delSet.size){ toast('没有删除记录'); return; }
+  if(!confirm('恢复已删除的自选？共 '+delSet.size+' 条，会重新出现在列表里。')) return;
+  delSet.clear();
+  saveDelSet();
+  renderWatch(); renderDetail();
+  toast('已恢复已删除的自选');
+  if(getToken()){ setTimeout(function(){ gistPushSilent(); }, 150); }
+}
+
 function askToken(){
   let t = getToken();
   if(t) return t;
@@ -475,6 +501,8 @@ function gistPull(){
         const c6 = String(w.code6||'').padStart(6,'0');
         const d = String(w.add_date||'').slice(0,10);
         if(!/^\d{6}$/.test(c6) || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+        // 云端若还残留着本机已删的记录，跳过（防止删了又回来）
+        if(delSet.has(c6+'@'+d)) return;
         if(watchKeys().has(c6+'@'+d)) return;
         manual.push({code6:c6, name:w.name || UMAP.get(c6) || '', add_date:d, note:'云端'});
         added++;
@@ -497,19 +525,15 @@ function gistPull(){
     .catch(e=>gistNote('读取失败：'+e.message+'（令牌可能无效或没勾 gist 权限）', true));
 }
 
-// 把本机自选合并后写到云端
+// 把本机自选合并后写到云端（已删清单里的不写，实现删除同步）
 function gistPush(){
   const t = askToken();
   if(!t){ gistNote('未填令牌，已取消', true); return; }
-  const key = w => String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10);
-  const seen = new Set();
-  const out = [];
-  (D.watch||[]).forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)}); } });
-  manual.forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)}); } });
-  if(!out.length){ gistNote('还没有自选，先加几只再同步', true); return; }
+  const out = currentWatchList();
   gistNote('正在上传 '+out.length+' 条…');
   const body = { files: {} };
   body.files[GIST_FN] = { content: JSON.stringify(out, null, 2) };
+  body.files[GIST_DEL_FN] = { content: JSON.stringify(Array.from(delSet), null, 2) };
   ghFetch('https://api.github.com/gists/'+GIST_ID, {
     method:'PATCH',
     headers:{'Content-Type':'application/json'},
@@ -519,18 +543,34 @@ function gistPush(){
     .catch(e=>gistNote('上传失败：'+e.message+'（令牌可能无效或没勾 gist 权限）', true));
 }
 
+// 当前应存在于云端的自选：静态 + 本地新增，减去已删清单
+function currentWatchList(){
+  const seen = new Set();
+  const out = [];
+  (D.watch||[]).forEach(w=>{
+    const k=wkey(w);
+    if(delSet.has(k) || seen.has(k)) return;
+    seen.add(k);
+    out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)});
+  });
+  manual.forEach(w=>{
+    const k=wkey(w);
+    if(delSet.has(k) || seen.has(k)) return;
+    seen.add(k);
+    out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)});
+  });
+  return out;
+}
+
 // 加/删自选后的静默同步：不弹提示，失败也不打扰
 function gistPushSilent(){
   const t = getToken();
   if(!t) return;
-  const key = w => String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10);
-  const seen = new Set();
-  const out = [];
-  (D.watch||[]).forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)}); } });
-  manual.forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)}); } });
-  if(!out.length) return;
+  const out = currentWatchList();
   const body = { files: {} };
   body.files[GIST_FN] = { content: JSON.stringify(out, null, 2) };
+  // 同时上传「已删清单」，电脑端构建时据此真正移除，避免删了又回来
+  body.files[GIST_DEL_FN] = { content: JSON.stringify(Array.from(delSet), null, 2) };
   ghFetch('https://api.github.com/gists/'+GIST_ID, {
     method:'PATCH',
     headers:{'Content-Type':'application/json'},
@@ -543,12 +583,11 @@ function gistPushSilent(){
 }
 
 function exportWatch(){
-  // 合并「本机已算好」与「手机本地新增」，输出成可导入的 json
-  const key = w => String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10);
-  const seen = new Set();
-  const out = [];
-  (D.watch||[]).forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10), note:w.note||''}); } });
-  manual.forEach(w=>{ const k=key(w); if(!seen.has(k)){ seen.add(k); out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10), note:w.note||''}); } });
+  // 合并「本机已算好」与「手机本地新增」，输出成可导入的 json；已删除的不导出
+  const out = currentWatchList().map(w=>{
+    const src = (D.watch||[]).find(x=>wkey(x)===w.code6+'@'+w.add_date);
+    return Object.assign({}, w, {note: src ? (src.note||'') : '手动'});
+  });
   if(!out.length){ toast('还没有自选，先加几只'); return; }
   const blob = new Blob([JSON.stringify(out, null, 2)], {type:'application/json'});
   const a = document.createElement('a');
@@ -575,9 +614,11 @@ function importWatch(input){
       if(watchKeys().has(c6+'@'+d)) return;
       const nm = w.name || UMAP.get(c6) || '';
       manual.push({code6:c6, name:nm, add_date:d, note:'导入'});
+      if(delSet.has(c6+'@'+d)){ delSet.delete(c6+'@'+d); }
       added++;
     });
     localStorage.setItem(LS, JSON.stringify(manual));
+    if(added){ saveDelSet(); }
     input.value='';
     renderWatch(); renderDetail();
     if(!added){ toast('没有新的自选（都已存在）'); return; }
@@ -648,6 +689,8 @@ function pickAdd(code6){
   if(watchKeys().has(code6+'@'+d)){ toast('这条已在自选里了：'+nm+' '+d); wlist.className='plist'; return; }
   manual.push({code6:code6, name:nm, add_date:d, note:'手动'});
   localStorage.setItem(LS, JSON.stringify(manual));
+  // 之前若删过这一条，重新加入时要从已删清单移除
+  if(delSet.has(code6+'@'+d)){ delSet.delete(code6+'@'+d); saveDelSet(); }
   wq.value=''; wlist.className='plist'; wlist.innerHTML='';
   renderWatch();
   renderDetail();
@@ -677,30 +720,45 @@ document.addEventListener('click', function(ev){
 });
 
 // 删除：同一代码可能有多条记录，按「代码+加入日」精确删除
+// 静态自选（生成时写进页面的 D.watch）前端改不动，故统一记进本机「已删清单」，
+// 渲染时跳过；同时把云端 Gist 同步成删除后的清单，避免电脑端次日又合并回来。
 function delWatch(code6, addDate){
   const key = String(code6).padStart(6,'0')+'@'+String(addDate||'').slice(0,10);
-  const idx = manual.findIndex(w=>String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10)===key);
+  const idx = manual.findIndex(w=>wkey(w)===key);
   if(idx >= 0){
     manual.splice(idx,1);
     localStorage.setItem(LS, JSON.stringify(manual));
   }
+  // 无论静态还是本地新增，都记入已删清单（本地新增的已从 manual 移除，这里只是兜底）
+  delSet.add(key);
+  saveDelSet();
   renderWatch();
   renderDetail();
+  // 本机模式可写回电脑；只读/线上模式会把删除同步到云端 Gist
   saveWatch(code6, '', addDate, 'remove').then(r=>{
     if(r.synced && r.ok) setTimeout(()=>location.reload(), 500);
   });
+  // 已配置令牌时，立即把"删除后的完整清单"推到云端（覆盖云端旧内容）
+  if(getToken()){
+    setTimeout(function(){ gistPushSilent(); }, 150);
+  }
 }
 function renderWatch(){
-  const key = w => String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10);
+  const key = w => wkey(w);
   const list=[];
   const seen=new Set();
-  // 本机脚本产出的记录（已算好收益）优先
-  (D.watch||[]).forEach(w=>{ seen.add(key(w)); list.push(w); });
+  // 本机脚本产出的记录（已算好收益）优先；已删除的跳过
+  (D.watch||[]).forEach(w=>{
+    const k=key(w);
+    if(delSet.has(k) || seen.has(k)) return;
+    seen.add(k); list.push(w);
+  });
   // 手机手动追加、且本机还没算出来的记录
-  manual.filter(w=>!seen.has(key(w)))
-        .forEach(w=>list.push(Object.assign({ret:null}, w)));
+  manual.filter(w=>{ const k=key(w); return !seen.has(k) && !delSet.has(k); })
+        .forEach(w=>{ seen.add(key(w)); list.push(Object.assign({ret:null}, w)); });
+  const pending = (D.watch||[]).filter(w=>!delSet.has(key(w))).length;
   document.getElementById('wsub').textContent = IS_LOCAL
-    ? ('本机 '+((D.watch||[]).length)+' + 手机待算 '+manual.filter(w=>!seen.has(key(w))).length)
+    ? ('本机 '+pending+' + 手机待算 '+manual.filter(w=>{ const k=key(w); return !seen.has(k) && !delSet.has(k); }).length)
     : ('共 '+list.length+' 条 · 仅存本机浏览器');
   if(!list.length){ document.getElementById('wtbl').innerHTML=''; document.getElementById('wempty').style.display='block'; return; }
   document.getElementById('wempty').style.display='none';
@@ -717,6 +775,10 @@ function renderWatch(){
      +'</tr>';
   });
   h+='</table>';
+  if(delSet.size){
+    h+='<div class="empty" style="padding:8px 2px">已在本机删除 '+delSet.size+' 条，'
+      +'<span style="color:#58a6ff;cursor:pointer" onclick="restoreDeleted()">恢复已删除</span></div>';
+  }
   if((D.watch||[]).some(x=>x.base_fallback)){
     h+='<div class="empty" style="padding:6px 2px">* 加入日非交易日（周末/节假日），基准价取此前最近一个交易日收盘</div>';
   }
