@@ -367,6 +367,107 @@ def gist_pull_files():
 
 gcloud, gdeleted = gist_pull_files()
 
+# 本机「已删清单」：本机模式在页面上删的自选（serve.py 落盘），
+# 与云端已删清单合并后统一生效，否则下次构建又会被云端合并回来。
+LOCAL_DEL_PATH = os.path.join(BASE_DIR, "watch_deleted.json")
+local_deleted = []
+try:
+    with open(LOCAL_DEL_PATH, encoding="utf-8-sig") as f:
+        _ld = json.load(f)
+    if isinstance(_ld, list):
+        local_deleted = [str(x) for x in _ld if x]
+except Exception:
+    local_deleted = []
+
+gdeleted = sorted(set(list(gdeleted or []) + local_deleted))
+
+def _wkey(w):
+    return str(w.get("code6", "")).zfill(6) + "@" + str(w.get("add_date", ""))[:10]
+
+def gist_patch_files(files_dict):
+    """用 gh CLI 把 {文件名: 内容字符串} 写回私有 Gist。
+    成功返回 True；失败返回 False（不抛异常，不影响本地看板）。"""
+    try:
+        import subprocess
+        body = json.dumps({"files": {k: {"content": v} for k, v in files_dict.items()}})
+        r = subprocess.run(
+            ["gh", "api", "-X", "PATCH", "gists/" + GIST_ID, "--input", "-"],
+            input=body.encode("utf-8"),
+            capture_output=True, timeout=45)
+        if r.returncode != 0:
+            err = (r.stderr or b"").decode("utf-8", "replace")[:200]
+            print("云端回写失败:", err)
+            return False
+        return True
+    except Exception as e:
+        print("云端回写异常:", repr(e))
+        return False
+
+def gist_push_back(watch_final, deleted_keys):
+    """构建后把最终自选清单回写云端，让手机端自动收到电脑上的增/删。
+    - 只能读到云端时才执行（离线时绝不动云端，避免覆盖）
+    - 推送前再拉一次，把构建期间手机新加的并进来，避免互相覆盖
+    - 与云端内容完全一致则跳过，避免无意义的版本堆积
+    """
+    cloud, cdel = gist_pull_files()
+    if cloud is None:
+        print("云端回写跳过：本轮读取云端失败（离线时不动云端）")
+        return
+
+    dels = set(str(x) for x in (list(deleted_keys or []) + list(cdel or [])) if x)
+    merged = {}   # key -> {code6,name,add_date}
+    for w in watch_final:
+        k = _wkey(w)
+        if k in dels:
+            continue
+        merged[k] = {"code6": str(w.get("code6", "")).zfill(6),
+                     "name": w.get("name", ""),
+                     "add_date": str(w.get("add_date", ""))[:10]}
+    for w in cloud:
+        c6 = str(w.get("code6", "")).zfill(6)
+        d = str(w.get("add_date", ""))[:10]
+        k = c6 + "@" + d
+        if k in dels or k in merged:
+            continue
+        merged[k] = {"code6": c6, "name": w.get("name", ""), "add_date": d}
+
+    final = list(merged.values())
+
+    def norm(lst):
+        return sorted((str(x.get("code6", "")).zfill(6),
+                       str(x.get("add_date", ""))[:10],
+                       x.get("name", "") or "") for x in lst)
+
+    if norm(final) == norm(cloud) and sorted(dels) == sorted(set(cdel or [])):
+        print("云端自选无需回写（与云端已一致）")
+        return
+
+    ok = gist_patch_files({
+        "watchlist.json": json.dumps(final, ensure_ascii=False, indent=2),
+        GIST_DEL_FN: json.dumps(sorted(dels), ensure_ascii=False, indent=2),
+    })
+    if not ok:
+        return
+
+    print("云端自选已回写:", len(final), "条")
+    # 回写成功后，把合并结果也落到本机 watchlist.json（保留原有字段），两端保持一致
+    try:
+        existing = {_wkey(w): w for w in watch_final}
+        newlist = []
+        for k, v in merged.items():
+            if k in existing:
+                newlist.append(existing[k])
+            else:
+                newlist.append({"code6": v["code6"], "name": v["name"],
+                                "add_date": v["add_date"], "note": "云端同步"})
+        with open(watchlist_path, "w", encoding="utf-8") as f:
+            json.dump(newlist, f, ensure_ascii=False, indent=2)
+        # 同步内存里的 watch，供本次渲染使用
+        watch.clear()
+        watch.extend(newlist)
+    except Exception as e:
+        print("回写后更新本机文件失败:", repr(e))
+
 # 先按云端已删清单，从本机自选里剔除（跨端删除真正生效）
 if gdeleted:
     delset = set(gdeleted)
@@ -418,6 +519,16 @@ if gcloud:
         print("云端自选无新增（已全部在本机）")
 elif gcloud is None:
     print("云端自选拉取失败（不影响本地生成）")
+
+# 构建后回写云端：电脑端的增/删也同步给手机（手机页面会自动拉取）
+try:
+    gist_push_back(watch, gdeleted)
+except Exception as e:
+    print("云端回写跳过（异常）:", repr(e))
+
+# 回写可能更新了 watchlist.json，重新读一次确保渲染一致
+watch = load_watchlist(watchlist_path)
+
 watch_out = []
 for w in watch:
     code6 = str(w.get("code6", "")).zfill(6)

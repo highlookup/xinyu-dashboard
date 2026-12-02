@@ -139,6 +139,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         with open(wl, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
 
+        # 页面若带上了「已删清单」，写进本地一份，供 build 构建时剔除与云端回写使用
+        dels = payload.get("dels")
+        if isinstance(dels, list):
+            dels = [str(x) for x in dels if x]
+            try:
+                with open(os.path.join(BASE_DIR, "watch_deleted.json"), "w",
+                          encoding="utf-8") as f:
+                    json.dump(dels, f, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
+
         # 立即重算，让手机刷新页面就能看到收益
         msg = "已保存"
         try:

@@ -159,10 +159,6 @@ td.mono { font-family:Consolas,monospace; }
       <span class="pnote" style="margin:0;align-self:center">默认今天，可改</span>
     </div>
     <div class="kv wio">
-      <button type="button" onclick="gistPull()">从云端同步</button>
-      <button type="button" onclick="gistPush()">同步到云端</button>
-    </div>
-    <div class="kv wio">
       <button type="button" class="ghost" onclick="exportWatch()">导出自选</button>
       <button type="button" class="ghost" onclick="document.getElementById('w_file').click()">导入自选</button>
       <input type="file" id="w_file" accept=".json,application/json" style="display:none" onchange="importWatch(this)">
@@ -329,9 +325,8 @@ const IS_LOCAL = !IS_STATIC && (/[?&]local=1/.test(location.search) ||
 
 function saveWatch(code6, name, date, action){
   if(!IS_LOCAL){
-    // 只读模式：仅存浏览器本地，不发起任何网络请求（除非已配置同步令牌）
+    // 只读模式：仅存浏览器本地（除非已配置同步令牌，则后台静默同步到私有 Gist）
     if(getToken()){
-      // 已配置令牌 -> 后台静默同步到私有 Gist，无需手动点
       setTimeout(function(){ gistPushSilent(); }, 150);
     }
     return Promise.resolve({ok:true, synced:false, local:true, msg:'已保存在本机浏览器'});
@@ -339,14 +334,19 @@ function saveWatch(code6, name, date, action){
   return fetch('watch', {
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({code6:code6, name:name, add_date:date, action:action||'add'})
+    body: JSON.stringify({code6:code6, name:name, add_date:date, action:action||'add',
+                          dels: Array.from(delSet)})
   }).then(r=>r.json()).then(j=>{
     j.synced = true;
+    // 本机模式：电脑端也已配置令牌时，把变更同样推到云端 Gist，手机稍后自动收到
+    if(getToken()){
+      setTimeout(function(){ gistPushSilent(); }, 300);
+    }
     return j;
   }).catch(()=>({ok:true, synced:false, msg:'已保存到浏览器本地'}));
 }
 
-// 只读模式的说明条 + 导出/导入（把手机上加的自选带回电脑）
+// 本机模式的简短说明；只读/线上模式不再显示提示条（自动同步在后台静默进行）
 (function(){
   const bar = document.getElementById('wmode');
   if(!bar) return;
@@ -356,13 +356,12 @@ function saveWatch(code6, name, date, action){
     const fn=document.getElementById('foot_note');
     if(fn) fn.textContent='加自选后会自动重算，稍等即可看到最新收益';
   }else{
-    bar.className='modebar';
-    bar.innerHTML='<b>在线只读快照</b>（GitHub Pages）：自选会存本机浏览器，并自动同步到你的私有 Gist（需先配置令牌）。'
-      + '令牌只需配置一次：在电脑上打开「令牌设置」生成二维码，手机扫一下即自动填入，全程不用手打。';
+    // 线上/只读模式：提示条整体不显示
+    bar.style.display='none';
     const fn=document.getElementById('foot_note');
-    if(fn) fn.textContent='本页为在线快照，每天收盘后自动更新 · 自选可同步到私有 Gist 后在电脑端取回';
+    if(fn) fn.textContent='本页为在线快照，每天收盘后自动更新 · 自选自动双向同步';
     const we=document.getElementById('wempty');
-    if(we) we.textContent='暂无自选股。在上方搜索框输入代码或名称，点一下候选股票即加入（加入日默认今天）。加完会自动同步到云端，回家在电脑端即可看到。';
+    if(we) we.textContent='暂无自选股。在上方搜索框输入代码或名称，点一下候选股票即加入（加入日默认今天）。加完会自动同步到云端，其他设备稍后自动收到。';
   }
 })();
 
@@ -581,6 +580,72 @@ function gistPushSilent(){
     gistNote('自动同步失败：'+e.message, true);
   });
 }
+
+// 静默自动拉取：只读模式下把云端新增/删除合并到本机，不弹任何提示框。
+// 与 gistPull() 的区别：不调用 askToken（无令牌直接跳过），不弹出 prompt。
+let autoPulling = false;
+function gistPullAuto(){
+  const t = getToken();
+  if(!t || autoPulling) return Promise.resolve(0);
+  autoPulling = true;
+  return ghFetch('https://api.github.com/gists/'+GIST_ID, {}, t)
+    .then(g=>{
+      const files = g.files || {};
+      // 1) 云端已删清单：本机也跳过（跨设备删除）
+      let darr = [];
+      try{ darr = JSON.parse((files[GIST_DEL_FN]||{}).content || '[]'); }catch(e){ darr = []; }
+      if(Array.isArray(darr)){
+        darr.forEach(k=>{ if(typeof k === 'string' && k) delSet.add(k); });
+        saveDelSet();
+      }
+      // 2) 云端自选：补进本机
+      let arr = [];
+      try{ arr = JSON.parse((files[GIST_FN]||{}).content || '[]'); }catch(e){ arr = []; }
+      if(!Array.isArray(arr)) arr = [];
+      const keys = watchKeys();
+      let added = 0;
+      const newOnes = [];
+      arr.forEach(w=>{
+        const c6 = String(w.code6||'').padStart(6,'0');
+        const d = String(w.add_date||'').slice(0,10);
+        if(!/^\d{6}$/.test(c6) || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+        if(delSet.has(c6+'@'+d) || keys.has(c6+'@'+d)) return;
+        const rec = {code6:c6, name:w.name || UMAP.get(c6) || '', add_date:d, note:'云端'};
+        manual.push(rec);
+        keys.add(c6+'@'+d);
+        newOnes.push(rec);
+        added++;
+      });
+      if(added > 0){
+        try{ localStorage.setItem(LS, JSON.stringify(manual)); }catch(e){}
+        renderWatch(); renderDetail();
+        toast('已自动同步 '+added+' 条新自选');
+        if(IS_LOCAL){
+          Promise.all(newOnes.map(r=>saveWatch(r.code6, r.name, r.add_date, 'add')))
+            .then(()=>setTimeout(()=>location.reload(), 800));
+        }
+      }else{
+        // 仅有删除变化时，重绘一下即可
+        if(Array.isArray(darr) && darr.length){ renderWatch(); renderDetail(); }
+      }
+      return added;
+    })
+    .catch(()=>0)
+    .then(function(n){ autoPulling = false; return n; });
+}
+
+// 自动同步触发点：打开页面、从后台切回、每 60 秒一次
+(function(){
+  function kick(){ try{ gistPullAuto(); }catch(e){} }
+  if(getToken()) setTimeout(kick, 800);
+  document.addEventListener('visibilitychange', function(){
+    if(document.visibilityState === 'visible') kick();
+  });
+  setInterval(kick, 60000);
+  window.addEventListener('focus', kick);
+  // 令牌扫码填入后也要立即拉一次（consumeTokenHash 里的 gistPull 已覆盖，这里兜底）
+  window.addEventListener('hashchange', function(){ setTimeout(kick, 1200); });
+})();
 
 function exportWatch(){
   // 合并「本机已算好」与「手机本地新增」，输出成可导入的 json；已删除的不导出
