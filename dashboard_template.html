@@ -601,8 +601,11 @@ function gistPushSilent(){
                 add_date:String(w.add_date||'').slice(0,10)});
     });
 
-    // 已删清单：云端原有 ∪ 本机删除（只增不减，避免"删了又回来"）
-    const delFinal = Array.from(new Set(cloudDel.concat(Array.from(delSet))));
+    // 已删清单：云端原有 ∪ 本机删除（只增不减，避免"删了又回来"），
+    // 但活跃自选的键必须从已删清单移除——否则删过的股票重新加入后，
+    // 会同时出现在自选清单和已删清单里，两端互相把对方的新增当成"已删除"而隐藏。
+    const activeKeys = new Set(out.map(w=>w.code6+'@'+w.add_date));
+    const delFinal = Array.from(new Set(cloudDel.concat(Array.from(delSet)))).filter(k=>!activeKeys.has(k));
 
     const body = { files: {} };
     body.files[GIST_FN] = { content: JSON.stringify(out, null, 2) };
@@ -636,7 +639,8 @@ function gistPullAuto(){
         darr.forEach(k=>{ if(typeof k === 'string' && k) delSet.add(k); });
         saveDelSet();
       }
-      // 2) 云端自选：补进本机
+      // 2) 云端自选：补进本机。若某条在云端是自选、本机却记着"已删"，
+      // 说明是删过之后又在别的设备重新加入——以云端为准：从本机已删清单移除，正常显示。
       let arr = [];
       try{ arr = JSON.parse((files[GIST_FN]||{}).content || '[]'); }catch(e){ arr = []; }
       if(!Array.isArray(arr)) arr = [];
@@ -647,7 +651,9 @@ function gistPullAuto(){
         const c6 = String(w.code6||'').padStart(6,'0');
         const d = String(w.add_date||'').slice(0,10);
         if(!/^\d{6}$/.test(c6) || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
-        if(delSet.has(c6+'@'+d) || keys.has(c6+'@'+d)) return;
+        // 云端是活跃自选：清掉本机的旧删除记录（删过又重加的场景）
+        if(delSet.has(c6+'@'+d)){ delSet.delete(c6+'@'+d); saveDelSet(); }
+        if(keys.has(c6+'@'+d)) return;
         const rec = {code6:c6, name:w.name || UMAP.get(c6) || '', add_date:d, note:'云端'};
         manual.push(rec);
         keys.add(c6+'@'+d);

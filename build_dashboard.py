@@ -427,9 +427,13 @@ def gist_push_back(watch_final, deleted_keys):
         c6 = str(w.get("code6", "")).zfill(6)
         d = str(w.get("add_date", ""))[:10]
         k = c6 + "@" + d
-        if k in dels or k in merged:
+        if k in merged:
             continue
         merged[k] = {"code6": c6, "name": w.get("name", ""), "add_date": d}
+
+    # 活跃自选的键从已删清单移除：删过的股重新加入后，云端会同时出现在
+    # 两个清单里，两端会互相把对方的新增当成"已删除"而隐藏，次日构建还会被剔除。
+    dels = set(k for k in dels if k not in merged)
 
     final = list(merged.values())
 
@@ -491,6 +495,9 @@ if gcloud:
     seen = set()
     for w in watch:
         seen.add(str(w.get("code6", "")).zfill(6) + "@" + str(w.get("add_date", "")))
+    # 云端是活跃自选、本机却记着"已删"的，属于删过又重加，从已删集合移除
+    delset_g = set(gdeleted or [])
+    reactivated = 0
     merged = 0
     for w in gcloud:
         c6 = str(w.get("code6", "")).zfill(6)
@@ -499,14 +506,18 @@ if gcloud:
             continue
         if not (len(d) == 10 and d[4] == "-" and d[7] == "-"):
             continue
+        if c6 + "@" + d in delset_g:
+            delset_g.discard(c6 + "@" + d)
+            reactivated += 1
         if c6 + "@" + d in seen:
-            continue
-        if gdeleted and (c6 + "@" + d) in set(gdeleted):
             continue
         watch.append({"code6": c6, "name": w.get("name", ""),
                       "add_date": d, "note": "云端同步"})
         seen.add(c6 + "@" + d)
         merged += 1
+    if reactivated:
+        print("云端自选重新激活（从已删清单移除）:", reactivated, "条")
+        gdeleted = sorted(delset_g)
     if merged:
         # 合并结果写回本机 watchlist.json（这就是"电脑端同步"）
         try:
