@@ -562,22 +562,60 @@ function currentWatchList(){
 }
 
 // 加/删自选后的静默同步：不弹提示，失败也不打扰
+// 关键：不做"全量覆盖"。先拉云端最新，再按"云端 ± 本机增量"算最终清单后推送。
+// 否则页面快照（D.watch）过期时，一次删除会把电脑端新加的自选从云端抹掉。
 function gistPushSilent(){
   const t = getToken();
   if(!t) return;
-  const out = currentWatchList();
-  const body = { files: {} };
-  body.files[GIST_FN] = { content: JSON.stringify(out, null, 2) };
-  // 同时上传「已删清单」，电脑端构建时据此真正移除，避免删了又回来
-  body.files[GIST_DEL_FN] = { content: JSON.stringify(Array.from(delSet), null, 2) };
-  ghFetch('https://api.github.com/gists/'+GIST_ID, {
-    method:'PATCH',
-    headers:{'Content-Type':'application/json'},
-    body: JSON.stringify(body)
-  }, t).then(function(){
-    gistNote('已自动同步到云端（'+out.length+' 条）');
+  // 本机真正新增的：manual 里不是从云端拉来的那些
+  const mine = manual.filter(w=>{
+    const k = wkey(w);
+    if(delSet.has(k)) return false;
+    return (w.note || '') !== '云端';
+  });
+  ghFetch('https://api.github.com/gists/'+GIST_ID, {}, t).then(function(g){
+    const files = (g && g.files) || {};
+    let cloud = [];
+    try{ cloud = JSON.parse((files[GIST_FN]||{}).content || '[]'); }catch(e){ cloud = []; }
+    if(!Array.isArray(cloud)) cloud = [];
+    let cloudDel = [];
+    try{ cloudDel = JSON.parse((files[GIST_DEL_FN]||{}).content || '[]'); }catch(e){ cloudDel = []; }
+    if(!Array.isArray(cloudDel)) cloudDel = [];
+
+    const seen = new Set();
+    const out = [];
+    cloud.forEach(w=>{
+      const c6 = String(w.code6||'').padStart(6,'0');
+      const d = String(w.add_date||'').slice(0,10);
+      if(!/^\d{6}$/.test(c6) || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
+      const k = c6+'@'+d;
+      if(delSet.has(k) || seen.has(k)) return;
+      seen.add(k);
+      out.push({code6:c6, name:w.name||UMAP.get(c6)||'', add_date:d});
+    });
+    mine.forEach(w=>{
+      const k = wkey(w);
+      if(seen.has(k)) return;
+      seen.add(k);
+      out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'',
+                add_date:String(w.add_date||'').slice(0,10)});
+    });
+
+    // 已删清单：云端原有 ∪ 本机删除（只增不减，避免"删了又回来"）
+    const delFinal = Array.from(new Set(cloudDel.concat(Array.from(delSet))));
+
+    const body = { files: {} };
+    body.files[GIST_FN] = { content: JSON.stringify(out, null, 2) };
+    body.files[GIST_DEL_FN] = { content: JSON.stringify(delFinal, null, 2) };
+    return ghFetch('https://api.github.com/gists/'+GIST_ID, {
+      method:'PATCH',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(body)
+    }, t).then(function(){
+      gistNote('已自动同步到云端（'+out.length+' 条）');
+    });
   }).catch(function(e){
-    gistNote('自动同步失败：'+e.message, true);
+    gistNote('自动同步失败：'+(e && e.message ? e.message : e), true);
   });
 }
 
