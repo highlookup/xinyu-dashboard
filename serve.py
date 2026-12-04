@@ -118,6 +118,44 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                                 and str(w.get("add_date", "")) == add_date)]
             else:
                 data = [w for w in data if str(w.get("code6", "")).zfill(6) != code6]
+        elif action == "sell":
+            # 卖出：给该条记上卖出日（YYYY-MM-DD），构建时收益冻结到卖出日收盘
+            add_date = str(payload.get("add_date", "")).strip()
+            sell_date = str(payload.get("sell_date", "")).strip()
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", sell_date):
+                return self.write_json({"ok": False, "msg": "卖出日格式需为 YYYY-MM-DD"})
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", add_date):
+                return self.write_json({"ok": False, "msg": "日期格式需为 YYYY-MM-DD"})
+            # 页面点「卖出」时会把当时的收盘价一并提交，这里必须存下来，
+            # 构建时才能直接用它冻结收益；只存 sell_date 会让收益退回按日线推测。
+            sell_close = payload.get("sell_close")
+            try:
+                sell_close = None if sell_close in (None, "") else float(sell_close)
+            except Exception:
+                sell_close = None
+            price_date = str(payload.get("sell_price_date", "")).strip()
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", price_date):
+                price_date = ""
+            exist = next((w for w in data
+                          if str(w.get("code6", "")).zfill(6) == code6
+                          and str(w.get("add_date", "")) == add_date), None)
+            if exist:
+                exist["sell_date"] = sell_date
+                if sell_close is not None:
+                    exist["sell_close"] = sell_close
+                if price_date:
+                    exist["sell_price_date"] = price_date
+            else:
+                rec = {"code6": code6,
+                       "name": payload.get("name", ""),
+                       "add_date": add_date,
+                       "note": payload.get("note") or "手机添加",
+                       "sell_date": sell_date}
+                if sell_close is not None:
+                    rec["sell_close"] = sell_close
+                if price_date:
+                    rec["sell_price_date"] = price_date
+                data.append(rec)
         else:
             add_date = str(payload.get("add_date", "")).strip()
             if not re.match(r"^\d{4}-\d{2}-\d{2}$", add_date):
@@ -128,8 +166,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                           if str(w.get("code6", "")).zfill(6) == code6
                           and str(w.get("add_date", "")) == add_date), None)
             if exist:
-                exist["name"] = payload.get("name") or exist.get("name", "")
-                exist["note"] = note
+                # 「撤销售出」：把该条恢复成持有中，只清卖出字段，不动名称/备注
+                if payload.get("unsell"):
+                    for k in ("sell_date", "sell_close", "sell_price_date", "sell_date_used"):
+                        exist.pop(k, None)
+                else:
+                    exist["name"] = payload.get("name") or exist.get("name", "")
+                    exist["note"] = note
             else:
                 data.append({"code6": code6,
                              "name": payload.get("name", ""),
