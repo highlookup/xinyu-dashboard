@@ -419,21 +419,46 @@ def gist_push_back(watch_final, deleted_keys):
         return
 
     dels = set(str(x) for x in (list(deleted_keys or []) + list(cdel or [])) if x)
-    merged = {}   # key -> {code6,name,add_date}
+
+    def _sell_fields(w):
+        """取出卖出相关字段；没有卖出则不返回，避免写入空的 sell_date"""
+        out = {}
+        sd = str(w.get("sell_date", "") or "")[:10]
+        if sd:
+            out["sell_date"] = sd
+            try:
+                sc = w.get("sell_close")
+                if sc is not None and str(sc).strip() != "":
+                    out["sell_close"] = float(sc)
+            except Exception:
+                pass
+            pdate = str(w.get("sell_price_date", "") or "")[:10]
+            if pdate:
+                out["sell_price_date"] = pdate
+        return out
+
+    merged = {}   # key -> {code6,name,add_date,...sell}
     for w in watch_final:
         k = _wkey(w)
         if k in dels:
             continue
-        merged[k] = {"code6": str(w.get("code6", "")).zfill(6),
-                     "name": w.get("name", ""),
-                     "add_date": str(w.get("add_date", ""))[:10]}
+        rec = {"code6": str(w.get("code6", "")).zfill(6),
+               "name": w.get("name", ""),
+               "add_date": str(w.get("add_date", ""))[:10]}
+        rec.update(_sell_fields(w))
+        merged[k] = rec
     for w in cloud:
         c6 = str(w.get("code6", "")).zfill(6)
         d = str(w.get("add_date", ""))[:10]
         k = c6 + "@" + d
         if k in merged:
+            # 本机已有该条：一律以本机为准。
+            # 注意不能从云端补 sell_date —— 本机撤销售出后云端可能还残留旧标记，
+            # 若补回来会导致"撤销不掉"。手机卖出而电脑没有这条记录时会走下面的分支。
             continue
-        merged[k] = {"code6": c6, "name": w.get("name", ""), "add_date": d}
+        rec = {"code6": c6, "name": w.get("name", ""), "add_date": d}
+        rec.update(_sell_fields(w))
+        merged[k] = rec
 
     # 活跃自选的键从已删清单移除：删过的股重新加入后，云端会同时出现在
     # 两个清单里，两端会互相把对方的新增当成"已删除"而隐藏，次日构建还会被剔除。
@@ -442,9 +467,13 @@ def gist_push_back(watch_final, deleted_keys):
     final = list(merged.values())
 
     def norm(lst):
-        return sorted((str(x.get("code6", "")).zfill(6),
-                       str(x.get("add_date", ""))[:10],
-                       x.get("name", "") or "") for x in lst)
+        def _t(x):
+            return (str(x.get("code6", "")).zfill(6),
+                    str(x.get("add_date", ""))[:10],
+                    x.get("name", "") or "",
+                    str(x.get("sell_date", "") or "")[:10],
+                    str(x.get("sell_close", "") or ""))
+        return sorted(_t(x) for x in lst)
 
     if norm(final) == norm(cloud) and sorted(dels) == sorted(set(cdel or [])):
         print("云端自选无需回写（与云端已一致）")
@@ -466,8 +495,15 @@ def gist_push_back(watch_final, deleted_keys):
             if k in existing:
                 newlist.append(existing[k])
             else:
-                newlist.append({"code6": v["code6"], "name": v["name"],
-                                "add_date": v["add_date"], "note": "云端同步"})
+                rec = {"code6": v["code6"], "name": v["name"],
+                       "add_date": v["add_date"], "note": "云端同步"}
+                if v.get("sell_date"):
+                    rec["sell_date"] = v["sell_date"]
+                if v.get("sell_close") is not None:
+                    rec["sell_close"] = v["sell_close"]
+                if v.get("sell_price_date"):
+                    rec["sell_price_date"] = v["sell_price_date"]
+                newlist.append(rec)
         with open(watchlist_path, "w", encoding="utf-8") as f:
             json.dump(newlist, f, ensure_ascii=False, indent=2)
         # 同步内存里的 watch，供本次渲染使用
@@ -515,8 +551,18 @@ if gcloud:
             reactivated += 1
         if c6 + "@" + d in seen:
             continue
-        watch.append({"code6": c6, "name": w.get("name", ""),
-                      "add_date": d, "note": "云端同步"})
+        _rec = {"code6": c6, "name": w.get("name", ""),
+                "add_date": d, "note": "云端同步"}
+        if w.get("sell_date"):
+            _rec["sell_date"] = str(w.get("sell_date", ""))[:10]
+            try:
+                if w.get("sell_close") is not None:
+                    _rec["sell_close"] = float(w.get("sell_close"))
+            except Exception:
+                pass
+            if w.get("sell_price_date"):
+                _rec["sell_price_date"] = str(w.get("sell_price_date", ""))[:10]
+        watch.append(_rec)
         seen.add(c6 + "@" + d)
         merged += 1
     if reactivated:
@@ -549,6 +595,7 @@ for w in watch:
     code6 = str(w.get("code6", "")).zfill(6)
     m = market_of(code6)
     # 用日线直接算：加入日或之后首个交易日收盘 → 最新收盘
+    # 若该条已记「卖出日」，则收益停在卖出日收盘（已实现），不再随行情变动
     days = load_day_file(m, code6) if m else None
     info = dict(w)
     info["code6"] = code6
@@ -566,21 +613,62 @@ for w in watch:
                 base = past[-1]
                 info["base_fallback"] = True
         if base:
-            last = days[-1]
+            # 卖出：点「卖出」时页面把当时的收盘价（sell_close）一并记下，
+            # 构建时直接用它冻结收益，之后无论行情怎么走都不再变动。
+            sell_date = str(w.get("sell_date", "") or "")[:10]
+            exit_d = None
+            frozen_close = None
+            try:
+                fc = w.get("sell_close")
+                if fc is not None and str(fc).strip() != "":
+                    frozen_close = float(fc)
+            except Exception:
+                frozen_close = None
+            if sell_date and len(sell_date) == 10:
+                info["sell_date_used"] = str(w.get("sell_price_date", "") or sell_date)[:10]
+                info["closed"] = True
+                if frozen_close is None:
+                    # 没记下价格（老数据/手工改文件）时，退回按日线取卖出日或之后首个收盘
+                    sdate = parse_yyyymmdd(sell_date)
+                    for d in days:
+                        if d[0] >= sdate:
+                            exit_d = d
+                            break
+                    if exit_d is None or exit_d[0] <= base[0]:
+                        exit_d = days[-1]
+                    frozen_close = exit_d[4]
+                    info["sell_date_used"] = fmt_d(exit_d[0])
+                info["sell_close"] = frozen_close
+            last_date_str = None
+            last_close_val = None
+            if frozen_close is not None:
+                last_close_val = frozen_close
+                last_date_str = info.get("sell_date_used") or sell_date
+            else:
+                last = days[-1]
+                last_close_val = last[4]
+                last_date_str = fmt_d(last[0])
             info["base_date"] = fmt_d(base[0])
             info["base_close"] = base[4]
-            info["last_date"] = fmt_d(last[0])
-            info["last_close"] = last[4]
-            info["ret"] = round((last[4] - base[4]) / base[4] * 100, 2)
-            # 超额
+            info["last_date"] = last_date_str
+            info["last_close"] = last_close_val
+            info["ret"] = round((last_close_val - base[4]) / base[4] * 100, 2)
+            # 超额：同期基准，已卖出的同样冻结在卖出日
             info["bench_ret"] = None
             hit = idx_on_or_after(base[0])
             idx = index_series()
             if hit and idx:
-                last_d = max(idx.keys())
-                bench = (idx[last_d] - hit[1]) / hit[1] * 100
-                info["bench_ret"] = round(bench, 2)
-                info["excess"] = round(info["ret"] - bench, 2)
+                bench_last_d = max(idx.keys())
+                if frozen_close is not None and sell_date:
+                    sdate = parse_yyyymmdd(info.get("sell_date_used") or sell_date)
+                    hit2 = idx_on_or_after(sdate)
+                    if hit2:
+                        bench_last_d = hit2[0]
+                last_c = idx.get(bench_last_d)
+                if last_c:
+                    bench = (last_c - hit[1]) / hit[1] * 100
+                    info["bench_ret"] = round(bench, 2)
+                    info["excess"] = round(info["ret"] - bench, 2)
     watch_out.append(info)
 
 # ---------------- 汇总头部 ----------------
