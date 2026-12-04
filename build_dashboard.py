@@ -342,12 +342,16 @@ def gist_pull_files():
     """一次拉取 Gist，返回 (自选列表, 已删键列表)；任何失败返回 (None, [])"""
     try:
         import subprocess
+        # 注意：不能用 text=True —— Windows 中文系统默认按 GBK 解码 gh 的 UTF-8 输出，
+        # 股票名里的中文会触发 UnicodeDecodeError（_readerthread 报错）导致整个拉取失败。
+        # 这里取原始字节自行按 UTF-8 解码，坏字节用 replace 兜底。
         r = subprocess.run(
             ["gh", "api", "gists/" + GIST_ID],
-            capture_output=True, text=True, timeout=30)
+            capture_output=True, timeout=30)
         if r.returncode != 0:
             return None, []
-        g = json.loads(r.stdout)
+        out = (r.stdout or b"").decode("utf-8", "replace")
+        g = json.loads(out)
         files = g.get("files", {}) or {}
         raw = (files.get("watchlist.json", {}) or {}).get("content", "[]")
         arr = json.loads(raw)
