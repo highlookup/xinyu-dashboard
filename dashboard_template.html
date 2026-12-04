@@ -77,6 +77,12 @@ td.mono { font-family:Consolas,monospace; }
   line-height:1.3; background:#1f6feb1a; color:#58a6ff; border:1px solid #1f6feb55; }
 .act:active { background:#1f6feb44; }
 .act.done { background:transparent; color:#3fb950; border-color:#3fb95033; }
+/* 自选表「卖出」按钮 / 已卖出标记 */
+.act.sell { background:#f851491a; color:#f85149; border-color:#f8514955; }
+.act.sell:active { background:#f8514944; }
+.sold { display:inline-block; font-size:10px; padding:2px 6px; border-radius:6px;
+  color:#d29922; border:1px dashed #d2992255; background:#d2992212; white-space:nowrap; }
+tr.soldrow td.l { color:#8b949e; }
 /* 自选股搜索选择器 */
 .picker { position:relative; margin:8px 0; }
 .picker input { width:100%; padding:10px 12px; background:#161b22; border:1px solid #21262d;
@@ -233,6 +239,36 @@ try { delSet = new Set(JSON.parse(localStorage.getItem(LS_DEL)||'[]')); } catch(
 function saveDelSet(){
   try{ localStorage.setItem(LS_DEL, JSON.stringify(Array.from(delSet))); }catch(e){}
 }
+
+// ---------- 卖出记录 ----------
+// 点「卖出」后把该条记为已卖出，收益冻结在卖出时点的收盘价，之后不再随行情变动。
+// D.watch 是生成时写死的静态数据，前端改不动，所以卖出状态单独记在本机浏览器，
+// 键 = 代码@加入日。结构：key -> {sell_date, sell_close, sell_price_date}
+const LS_SOLD='watch_sold';
+let soldMap = {};
+try { soldMap = JSON.parse(localStorage.getItem(LS_SOLD)||'{}') || {}; } catch(e){ soldMap = {}; }
+// 本机显式撤销售出的键：防止云端还残留的旧卖出标记被再次合并回来
+const LS_UNSOLD='watch_unsold';
+let unsoldSet = new Set();
+try { unsoldSet = new Set(JSON.parse(localStorage.getItem(LS_UNSOLD)||'[]')); } catch(e){ unsoldSet = new Set(); }
+function saveUnsold(){
+  try{ localStorage.setItem(LS_UNSOLD, JSON.stringify(Array.from(unsoldSet))); }catch(e){}
+}
+function saveSold(){
+  try{ localStorage.setItem(LS_SOLD, JSON.stringify(soldMap)); }catch(e){}
+}
+// 取某条记录的卖出信息：本机记录优先，其次看静态数据里构建时写好的
+function soldOf(w){
+  const k = wkey(w);
+  // 本机显式撤销售出的，一律按持有中处理（即使静态数据/云端还带着旧的卖出标记）
+  if(unsoldSet.has(k)) return null;
+  if(soldMap[k]) return soldMap[k];
+  if(w.sell_date && w.sell_close != null){
+    return {sell_date:w.sell_date, sell_close:w.sell_close,
+            sell_price_date:w.sell_date_used||w.sell_date};
+  }
+  return null;
+}
 function wkey(w){ return String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10); }
 
 // 已在自选里的记录键集合（代码+加入日）。同一只股票不同日期算不同记录。
@@ -323,7 +359,10 @@ const IS_STATIC = !/^https?:$/.test(location.protocol) ||
 const IS_LOCAL = !IS_STATIC && (/[?&]local=1/.test(location.search) ||
   /^(127\.0\.0\.1|localhost|192\.168\.|10\.)/.test(location.hostname));
 
-function saveWatch(code6, name, date, action){
+function saveWatch(code6, name, date, action, extra){
+  const payload = {code6:code6, name:name, add_date:date, action:action||'add',
+                   dels: Array.from(delSet)};
+  if(extra) Object.assign(payload, extra);
   if(!IS_LOCAL){
     // 只读模式：仅存浏览器本地（除非已配置同步令牌，则后台静默同步到私有 Gist）
     if(getToken()){
@@ -334,8 +373,7 @@ function saveWatch(code6, name, date, action){
   return fetch('watch', {
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({code6:code6, name:name, add_date:date, action:action||'add',
-                          dels: Array.from(delSet)})
+    body: JSON.stringify(payload)
   }).then(r=>r.json()).then(j=>{
     j.synced = true;
     // 本机模式：电脑端也已配置令牌时，把变更同样推到云端 Gist，手机稍后自动收到
@@ -502,6 +540,12 @@ function gistPull(){
         if(!/^\d{6}$/.test(c6) || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
         // 云端若还残留着本机已删的记录，跳过（防止删了又回来）
         if(delSet.has(c6+'@'+d)) return;
+        if(w.sell_date && !soldMap[c6+'@'+d] && !unsoldSet.has(c6+'@'+d)){
+          soldMap[c6+'@'+d] = {sell_date:String(w.sell_date).slice(0,10),
+                               sell_close:(w.sell_close!=null? w.sell_close : null),
+                               sell_price_date:String(w.sell_price_date||w.sell_date).slice(0,10)};
+          saveSold();
+        }
         if(watchKeys().has(c6+'@'+d)) return;
         manual.push({code6:c6, name:w.name || UMAP.get(c6) || '', add_date:d, note:'云端'});
         added++;
@@ -546,18 +590,22 @@ function gistPush(){
 function currentWatchList(){
   const seen = new Set();
   const out = [];
-  (D.watch||[]).forEach(w=>{
+  function push(w){
     const k=wkey(w);
     if(delSet.has(k) || seen.has(k)) return;
     seen.add(k);
-    out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)});
-  });
-  manual.forEach(w=>{
-    const k=wkey(w);
-    if(delSet.has(k) || seen.has(k)) return;
-    seen.add(k);
-    out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'', add_date:String(w.add_date||'').slice(0,10)});
-  });
+    const rec = {code6:String(w.code6).padStart(6,'0'), name:w.name||'',
+                 add_date:String(w.add_date||'').slice(0,10)};
+    const so = soldOf(w);
+    if(so && so.sell_date){
+      rec.sell_date = String(so.sell_date).slice(0,10);
+      if(so.sell_close != null) rec.sell_close = so.sell_close;
+      if(so.sell_price_date) rec.sell_price_date = String(so.sell_price_date).slice(0,10);
+    }
+    out.push(rec);
+  }
+  (D.watch||[]).forEach(push);
+  manual.forEach(push);
   return out;
 }
 
@@ -584,6 +632,13 @@ function gistPushSilent(){
 
     const seen = new Set();
     const out = [];
+    // 卖出信息：云端已有 + 本机 recorded，两边合并后保留，避免推送把卖出标记冲掉
+    const cloudSold = {};
+    cloud.forEach(w=>{
+      if(w && w.sell_date){
+        cloudSold[String(w.code6||'').padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10)] = w;
+      }
+    });
     cloud.forEach(w=>{
       const c6 = String(w.code6||'').padStart(6,'0');
       const d = String(w.add_date||'').slice(0,10);
@@ -591,14 +646,28 @@ function gistPushSilent(){
       const k = c6+'@'+d;
       if(delSet.has(k) || seen.has(k)) return;
       seen.add(k);
-      out.push({code6:c6, name:w.name||UMAP.get(c6)||'', add_date:d});
+      const so = soldOf({code6:c6, add_date:d}) || cloudSold[k];
+      const rec = {code6:c6, name:w.name||UMAP.get(c6)||'', add_date:d};
+      if(so && so.sell_date){
+        rec.sell_date = String(so.sell_date).slice(0,10);
+        if(so.sell_close != null) rec.sell_close = so.sell_close;
+        if(so.sell_price_date) rec.sell_price_date = String(so.sell_price_date).slice(0,10);
+      }
+      out.push(rec);
     });
     mine.forEach(w=>{
       const k = wkey(w);
       if(seen.has(k)) return;
       seen.add(k);
-      out.push({code6:String(w.code6).padStart(6,'0'), name:w.name||'',
-                add_date:String(w.add_date||'').slice(0,10)});
+      const rec = {code6:String(w.code6).padStart(6,'0'), name:w.name||'',
+                   add_date:String(w.add_date||'').slice(0,10)};
+      const so = soldOf(w);
+      if(so && so.sell_date){
+        rec.sell_date = String(so.sell_date).slice(0,10);
+        if(so.sell_close != null) rec.sell_close = so.sell_close;
+        if(so.sell_price_date) rec.sell_price_date = String(so.sell_price_date).slice(0,10);
+      }
+      out.push(rec);
     });
 
     // 已删清单：云端原有 ∪ 本机删除（只增不减，避免"删了又回来"），
@@ -653,6 +722,13 @@ function gistPullAuto(){
         if(!/^\d{6}$/.test(c6) || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return;
         // 云端是活跃自选：清掉本机的旧删除记录（删过又重加的场景）
         if(delSet.has(c6+'@'+d)){ delSet.delete(c6+'@'+d); saveDelSet(); }
+        // 云端记了卖出的，补到本机（别的设备卖出的同步过来）
+        if(w.sell_date && !soldMap[c6+'@'+d] && !unsoldSet.has(c6+'@'+d)){
+          soldMap[c6+'@'+d] = {sell_date:String(w.sell_date).slice(0,10),
+                               sell_close:(w.sell_close!=null? w.sell_close : null),
+                               sell_price_date:String(w.sell_price_date||w.sell_date).slice(0,10)};
+          saveSold();
+        }
         if(keys.has(c6+'@'+d)) return;
         const rec = {code6:c6, name:w.name || UMAP.get(c6) || '', add_date:d, note:'云端'};
         manual.push(rec);
@@ -828,6 +904,58 @@ document.addEventListener('click', function(ev){
   if(!ev.target.closest || !ev.target.closest('.picker')){ wlist.className='plist'; }
 });
 
+// 卖出：按当前时点定格收益。收盘价优先用页面里已有的最新收盘（构建时写入），
+// 这样即使当天还没收盘也不会算错；点一次即记为已卖出，可再点撤销售出恢复。
+// 卖出信息同时记进本机浏览器 + 本机 watchlist.json + 云端 Gist，三端一致。
+function sellWatch(code6, addDate){
+  const c6 = String(code6).padStart(6,'0');
+  const d = String(addDate||'').slice(0,10);
+  const k = c6+'@'+d;
+  const src = (D.watch||[]).find(x=>wkey(x)===k) ||
+              manual.find(x=>wkey(x)===k) || {};
+  // 卖出价：该股最新收盘（D.watch 里有 last_close/last_date），取不到就让电脑端按日线算
+  let price = null, pdate = '';
+  if(src.last_close != null){
+    price = src.last_close;
+    pdate = src.last_date || '';
+  }
+  const today = todayStr();
+  if(!pdate || pdate < today){ /* 页面快照可能不是当天，仍按它定格，电脑端会校正 */ }
+  if(!confirm('按 '+(pdate||'最新收盘')+' 收盘价'+(price!=null?('（'+price.toFixed(2)+'）'):'')+'卖出 '
+              +c6+' '+(src.name||'')+'？'+String.fromCharCode(10)+'卖出后收益定格，不再随行情变动。')){ return; }
+  const rec = {sell_date:today, sell_close:price, sell_price_date:pdate || today};
+  soldMap[k] = rec;
+  // 卖出即清掉「撤销售出」黑名单，否则云端合并会用旧状态覆盖
+  if(unsoldSet.has(k)){ unsoldSet.delete(k); saveUnsold(); }
+  saveSold();
+  renderWatch();
+  toast('已记为卖出：'+c6+' '+(src.name||''));
+  saveWatch(c6, src.name||'', d, 'sell', {sell_date:rec.sell_date,
+                                          sell_close:rec.sell_close,
+                                          sell_price_date:rec.sell_price_date})
+    .then(r=>{
+      if(!r.ok){ alert(r.msg||'保存失败'); return; }
+      if(r.synced){ setTimeout(()=>location.reload(), 600); }
+    });
+}
+
+// 撤销售出：恢复成持有中，收益重新跟随行情
+function unsellWatch(code6, addDate){
+  const c6 = String(code6).padStart(6,'0');
+  const d = String(addDate||'').slice(0,10);
+  const k = c6+'@'+d;
+  if(!confirm('撤销售出，恢复成持有中？收益会重新按最新收盘计算。')) return;
+  delete soldMap[k];
+  saveSold();
+  unsoldSet.add(k);
+  saveUnsold();
+  renderWatch();
+  toast('已撤销售出：'+c6);
+  saveWatch(c6, '', d, 'add', {unsell:true}).then(r=>{
+    if(r.ok && r.synced){ setTimeout(()=>location.reload(), 600); }
+  });
+}
+
 // 删除：同一代码可能有多条记录，按「代码+加入日」精确删除
 // 静态自选（生成时写进页面的 D.watch）前端改不动，故统一记进本机「已删清单」，
 // 渲染时跳过；同时把云端 Gist 同步成删除后的清单，避免电脑端次日又合并回来。
@@ -841,6 +969,8 @@ function delWatch(code6, addDate){
   // 无论静态还是本地新增，都记入已删清单（本地新增的已从 manual 移除，这里只是兜底）
   delSet.add(key);
   saveDelSet();
+  // 删除时一并清掉卖出标记，避免同键重新加入后带着旧的卖出状态
+  if(soldMap[key]){ delete soldMap[key]; saveSold(); }
   renderWatch();
   renderDetail();
   // 本机模式可写回电脑；只读/线上模式会把删除同步到云端 Gist
@@ -871,16 +1001,27 @@ function renderWatch(){
     : ('共 '+list.length+' 条 · 仅存本机浏览器');
   if(!list.length){ document.getElementById('wtbl').innerHTML=''; document.getElementById('wempty').style.display='block'; return; }
   document.getElementById('wempty').style.display='none';
-  let h='<table><tr><th class="l">代码/名称</th><th>加入日</th><th>收益</th><th>vs上证</th><th></th></tr>';
+  let h='<table><tr><th class="l">代码/名称</th><th>加入日</th><th>收益</th><th>卖出</th><th></th></tr>';
   list.forEach(w=>{
     const c6 = String(w.code6).padStart(6,'0');
     const fb = w.base_fallback ? '<span class="dim" style="font-size:9px">*</span>' : '';
     const tag = w.note ? '<span class="dim" style="font-size:9px">'+w.note+'</span>' : '';
-    h+='<tr><td class="l">'+c6+' '+(w.name||'')+' '+tag+'</td>'
+    const sd = String(w.add_date||'').slice(0,10);
+    const so = soldOf(w);
+    // 收益：持有中按最新收盘算；已卖出用冻结价重算，避免静态数据过期
+    let ret = w.ret;
+    if(so && w.base_close){
+      ret = Math.round((so.sell_close - w.base_close) / w.base_close * 10000) / 100;
+    }
+    const retCell = '<td class="'+cls(ret)+'">'+(ret==null?'--':pct(ret))+'</td>';
+    const sellCell = so
+      ? '<td><span class="sold" onclick="unsellWatch(\''+c6+'\',\''+sd+'\')" title="点一下撤销售出">已卖 '+String(so.sell_price_date||so.sell_date).slice(5)+'</span></td>'
+      : '<td><span class="act sell" onclick="sellWatch(\''+c6+'\',\''+sd+'\')">卖出</span></td>';
+    h+='<tr'+(so?' class="soldrow"':'')+'><td class="l">'+c6+' '+(w.name||'')+' '+tag+'</td>'
      +'<td class="mono">'+(w.base_date||w.add_date||'')+fb+'</td>'
-     +'<td class="'+cls(w.ret)+'">'+(w.ret==null?'--':pct(w.ret))+'</td>'
-     +'<td class="'+cls(w.excess)+'">'+(w.excess==null?'--':pct(w.excess))+'</td>'
-     +'<td><span class="tab" onclick="delWatch(\''+c6+'\',\''+String(w.add_date||'').slice(0,10)+'\')" style="color:#f85149">删</span></td>'
+     +retCell
+     +sellCell
+     +'<td><span class="tab" onclick="delWatch(\''+c6+'\',\''+sd+'\')" style="color:#f85149">删</span></td>'
      +'</tr>';
   });
   h+='</table>';
