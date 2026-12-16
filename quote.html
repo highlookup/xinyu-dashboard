@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>个股行情</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--fg:#e6edf3;--dim:#8b949e;--up:#f85149;--down:#3fb950;--flat:#8b949e;--acc:#58a6ff}
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;padding:12px;max-width:480px;margin:0 auto;-webkit-tap-highlight-color:transparent}
+.top{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.top h1{font-size:20px;font-weight:600}
+.top .code{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
+.top .mkt{color:var(--dim);font-size:11px;border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+.price-row{display:flex;align-items:baseline;gap:10px;margin:14px 0 4px}
+.price{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
+.chg{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.up{color:var(--up)}.down{color:var(--down)}.flat{color:var(--flat)}
+.time{color:var(--dim);font-size:11px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.cell{background:var(--card);padding:9px 12px}
+.cell .k{color:var(--dim);font-size:11px;margin-bottom:3px}
+.cell .v{font-size:14px;font-variant-numeric:tabular-nums}
+.sec-title{font-size:13px;color:var(--dim);margin:16px 0 8px}
+canvas{width:100%;height:180px;display:block;background:var(--card);border:1px solid var(--line);border-radius:8px}
+.err{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;color:var(--dim);font-size:14px;line-height:1.7;margin-top:16px}
+.foot{text-align:center;color:#484f58;font-size:10px;margin-top:16px}
+</style>
+</head>
+<body>
+<div class="top"><h1 id="nm">加载中…</h1><span class="code" id="cd"></span><span class="mkt" id="mk"></span></div>
+<div id="main" hidden>
+  <div class="price-row"><span class="price" id="px">--</span><span class="chg" id="cg">--</span></div>
+  <div class="time" id="tm"></div>
+  <div class="grid">
+    <div class="cell"><div class="k">今开</div><div class="v" id="op">--</div></div>
+    <div class="cell"><div class="k">昨收</div><div class="v" id="pc">--</div></div>
+    <div class="cell"><div class="k">最高</div><div class="v up" id="hi">--</div></div>
+    <div class="cell"><div class="k">最低</div><div class="v down" id="lo">--</div></div>
+    <div class="cell"><div class="k">成交量</div><div class="v" id="vol">--</div></div>
+    <div class="cell"><div class="k">成交额</div><div class="v" id="amt">--</div></div>
+    <div class="cell"><div class="k">换手率</div><div class="v" id="tr">--</div></div>
+    <div class="cell"><div class="k">振幅</div><div class="v" id="amp">--</div></div>
+  </div>
+  <div class="sec-title">近 60 个交易日收盘价</div>
+  <canvas id="cv" width="720" height="360"></canvas>
+</div>
+<div class="err" id="er" hidden></div>
+<div class="foot">数据来源：腾讯财经免费行情接口 · 本页为看板附属页，无广告无追踪</div>
+<script>
+(function(){
+'use strict';
+var qs=new URLSearchParams(location.search);
+var code=(qs.get('code')||'').replace(/\D/g,'').padStart(6,'0');
+var sym=(code.charAt(0)==='6'?'sh':'sz')+code;
+document.getElementById('cd').textContent=code;
+document.getElementById('mk').textContent=sym.slice(0,2).toUpperCase();
+if(!/^\d{6}$/.test(code)){showErr('链接参数缺少股票代码，请从看板里点股票名进入。');return;}
+function cls(v,base){var n=parseFloat(v),b=parseFloat(base);if(isNaN(n)||isNaN(b)||n===b)return'flat';return n>b?'up':'down';}
+function fmtAmt(w){w=parseFloat(w);if(isNaN(w))return'--';if(w>=1e8)return(w/1e8).toFixed(2)+'亿';if(w>=1e4)return(w/1e4).toFixed(2)+'万';return w.toFixed(0);}
+function showErr(msg){var er=document.getElementById('er');document.getElementById('main').hidden=true;er.hidden=false;er.textContent=msg;}
+function showMain(){document.getElementById('main').hidden=false;document.getElementById('er').hidden=true;}
+// ── 实时行情：qt.gtimg.cn 返回 GBK 编码 ──
+fetch('https://qt.gtimg.cn/q='+sym,{referrerPolicy:'no-referrer'})
+ .then(function(r){return r.arrayBuffer();})
+ .then(function(buf){var txt=new TextDecoder('gbk').decode(buf);
+  var m=txt.match(/="([^"]*)"/);if(!m||!m[1])throw new Error('empty');
+  var f=m[1].split('~');
+  if(!f[1]||!f[3])throw new Error('nodata');
+  var px=f[3],pc=f[4],chg=f[31],pct=f[32];
+  document.getElementById('nm').textContent=f[1];
+  var c=cls(px,pc);document.getElementById('px').className='price '+c;
+  document.getElementById('px').textContent=px;
+  var cgEl=document.getElementById('cg');cgEl.className='chg '+c;
+  cgEl.textContent=(parseFloat(chg)>=0?'+':'')+chg+'（'+(parseFloat(pct)>=0?'+':'')+pct+'%）';
+  document.getElementById('tm').textContent='行情时间 '+(f[30]||'--').replace(/^(\d{4})(\d{2})(\d{2})(\d{2}):(\d{2}).*/,'$1-$2-$3 $4:$5');
+  document.getElementById('op').textContent=f[5]||'--';
+  document.getElementById('pc').textContent=pc;
+  var hi=document.getElementById('hi'),lo=document.getElementById('lo');
+  hi.textContent=f[33]||'--';lo.textContent=f[34]||'--';
+  hi.className='v '+(parseFloat(f[33])>=parseFloat(pc)?'up':'flat');
+  lo.className='v '+(parseFloat(f[34])<parseFloat(pc)?'down':'flat');
+  var vol=parseFloat(f[36]||'0');document.getElementById('vol').textContent=isNaN(vol)?'--':(vol/1e4).toFixed(1)+'万手';
+  document.getElementById('amt').textContent=fmtAmt(parseFloat(f[37]||'0')*1e4);
+  document.getElementById('tr').textContent=f[38]?f[38]+'%':'--';
+  document.getElementById('amp').textContent=f[43]?f[43]+'%':'--';
+  showMain();drawKline();
+ })
+ .catch(function(){showErr('行情数据获取失败，请下拉刷新重试。');});
+// ── 近60日K线（前复权），画收盘价折线 + 成交量柱 ──
+function drawKline(){
+ fetch('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param='+sym+',day,,,60,qfq',{referrerPolicy:'no-referrer'})
+ .then(function(r){return r.text();})
+ .then(function(t){
+  var j=JSON.parse(t.replace(/^[^(]*\(/,'').replace(/\);?$/,''));
+  var d=j&&j.data&&j.data[sym],arr=d&&(d.qfqday||d.day);
+  if(!arr||!arr.length)throw new Error('nokline');
+  var cv=document.getElementById('cv'),W=cv.width,H=cv.height;
+  var ctx=cv.getContext('2d');
+  ctx.fillStyle='#161b22';ctx.fillRect(0,0,W,H);
+  var rows=arr.map(function(r){return{d:r[0],c:parseFloat(r[2])};});
+  var cs=rows.map(function(r){return r.c;});
+  var min=Math.min.apply(null,cs),max=Math.max.apply(null,cs);
+  if(max===min){max+=0.01;min-=0.01;}
+  var pad=(max-min)*0.12;min-=pad;max+=pad;
+  var L=8,R=54,T=10,B=28,pw=W-L-R,ph=H-T-B;
+  var x=function(i){return L+pw*i/(rows.length-1);};
+  var y=function(v){return T+ph*(1-(v-min)/(max-min));};
+  // 网格
+  ctx.strokeStyle='#21262d';ctx.lineWidth=1;ctx.beginPath();
+  for(var g=0;g<=4;g++){var gy=T+ph*g/4;ctx.moveTo(L,gy);ctx.lineTo(W-R,gy);}
+  ctx.stroke();
+  // 价格标签
+  ctx.fillStyle='#8b949e';ctx.font='18px sans-serif';ctx.textAlign='left';
+  for(var g2=0;g2<=4;g2++){var gv=max-(max-min)*g2/4;ctx.fillText(gv.toFixed(2),W-R+4,T+ph*g2/4+6);}
+  // 折线（首尾涨跌配色）
+  var first=cs[0],last=cs[cs.length-1];
+  var col=last>first?'#f85149':(last<first?'#3fb950':'#8b949e');
+  ctx.strokeStyle=col;ctx.lineWidth=2.5;ctx.beginPath();
+  rows.forEach(function(r,i){var px2=x(i),py=y(r.c);i?ctx.lineTo(px2,py):ctx.moveTo(px2,py);});
+  ctx.stroke();
+  // 末点与最新价
+  var lx=x(rows.length-1),ly=y(last);
+  ctx.fillStyle=col;ctx.beginPath();ctx.arc(lx,ly,5,0,Math.PI*2);ctx.fill();
+  ctx.font='bold 20px sans-serif';ctx.textAlign='right';
+  ctx.fillText(last.toFixed(2),W-R-6,ly-8);
+  // 起止日期
+  ctx.fillStyle='#484f58';ctx.font='16px sans-serif';ctx.textAlign='left';
+  ctx.fillText(rows[0].d.slice(5),L,H-8);ctx.textAlign='right';
+  ctx.fillText(rows[rows.length-1].d.slice(5),W-R,H-8);
+ })
+ .catch(function(){var cv=document.getElementById('cv');var ctx=cv.getContext('2d');
+  ctx.fillStyle='#161b22';ctx.fillRect(0,0,cv.width,cv.height);
+  ctx.fillStyle='#8b949e';ctx.font='20px sans-serif';ctx.textAlign='center';
+  ctx.fillText('走势图加载失败',cv.width/2,cv.height/2);});
+}
+})();
+</script>
+</body>
+</html>
