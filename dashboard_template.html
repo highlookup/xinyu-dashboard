@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -193,14 +193,16 @@ const PCN = D.pool_cn || {};
 function pct(v, cls) { return v==null ? '<span class="dim">--</span>' : (v>0?'+':'')+v.toFixed(2)+'%'; }
 function cls(v){ return v==null?'dim':(v>0?'up':'dn'); }
 
-// 点股票名 → MSN 财经按代码搜索（沪市可直达个股页，深市若 MSN 未收录则落在财经首页）
-// 用中转页 ?search=<代码>，由 MSN 服务端渲染出该股报价卡片；新标签打开，不打断看板浏览
-function msnUrl(code6){
-  return 'https://www.msn.cn/zh-cn/money?search=' + encodeURIComponent(code6);
+// 点股票名 → 东方财富个股行情页（沪深均可直达，6 开头为沪市 sh，其余按深市 sz）
+// 新标签打开，不打断看板浏览
+function emUrl(code6){
+  const c = String(code6).padStart(6,'0');
+  const mkt = (c.charAt(0)==='6') ? 'sh' : 'sz';
+  return 'https://quote.eastmoney.com/' + mkt + c + '.html';
 }
-function msnLink(code6, name, extra){
-  return '<a class="stk" href="' + msnUrl(code6) + '" target="_blank" rel="noopener"'
-       + ' title="在 MSN 财经查看 ' + code6 + '">' + name + '</a>' + (extra||'');
+function emLink(code6, name, extra){
+  return '<a class="stk" href="' + emUrl(code6) + '" target="_blank" rel="noopener"'
+       + ' title="在东方财富查看 ' + code6 + '">' + name + '</a>' + (extra||'');
 }
 
 const o=D.overall, e=D.overall_ex;
@@ -323,7 +325,7 @@ function renderDetail(){
       ? '<span class="act done">✓</span>'
       : '<span class="act" onclick="addFromDetail(\''+c6+'\',\''+day+'\')">＋</span>';
     h+='<tr><td class="l mono" style="font-size:10px">'+r.day.slice(5)+'</td>'
-     +'<td class="l"><div>'+msnLink(c6, r.name)+'</div><div class="dim mono" style="font-size:9px">'+r.price+'</div></td>'
+     +'<td class="l"><div>'+emLink(c6, r.name)+'</div><div class="dim mono" style="font-size:9px">'+r.price+'</div></td>'
      +'<td class="l" style="font-size:10px">'+pshow+'</td>'
      +'<td class="'+cls(r.inc)+'">'+(r.inc==null?'--':pct(r.inc))+'</td>'
      +'<td class="'+cls(r.excess)+'">'+(r.excess==null?'--':pct(r.excess))+'</td>'
@@ -1030,7 +1032,7 @@ function renderWatch(){
     const sellCell = so
       ? '<td><span class="sold" onclick="unsellWatch(\''+c6+'\',\''+sd+'\')" title="点一下撤销售出">已卖 '+String(so.sell_price_date||so.sell_date).slice(5)+'</span></td>'
       : '<td><span class="act sell" onclick="sellWatch(\''+c6+'\',\''+sd+'\')">卖出</span></td>';
-    h+='<tr'+(so?' class="soldrow"':'')+'><td class="l">'+c6+' '+msnLink(c6, w.name||'', tag)+'</td>'
+    h+='<tr'+(so?' class="soldrow"':'')+'><td class="l">'+c6+' '+emLink(c6, w.name||'', tag)+'</td>'
      +'<td class="mono">'+(w.base_date||w.add_date||'')+fb+'</td>'
      +retCell
      +sellCell
