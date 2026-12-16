@@ -193,16 +193,14 @@ const PCN = D.pool_cn || {};
 function pct(v, cls) { return v==null ? '<span class="dim">--</span>' : (v>0?'+':'')+v.toFixed(2)+'%'; }
 function cls(v){ return v==null?'dim':(v>0?'up':'dn'); }
 
-// 点股票名 → 东方财富个股行情页（沪深均可直达，6 开头为沪市 sh，其余按深市 sz）
-// 新标签打开，不打断看板浏览
+// 点股票名 → 自建纯净行情页（GitHub Pages 同仓 quote.html，数据走腾讯免费接口）
+// 无广告无弹窗、深色金融风与看板统一；同仓跳转不怕微信内置浏览器拦截外域
 function emUrl(code6){
-  const c = String(code6).padStart(6,'0');
-  const mkt = (c.charAt(0)==='6') ? 'sh' : 'sz';
-  return 'https://quote.eastmoney.com/' + mkt + c + '.html';
+  return 'quote.html?code=' + String(code6).padStart(6,'0');
 }
 function emLink(code6, name, extra){
   return '<a class="stk" href="' + emUrl(code6) + '" target="_blank" rel="noopener"'
-       + ' title="在东方财富查看 ' + code6 + '">' + name + '</a>' + (extra||'');
+       + ' title="查看 ' + code6 + ' 行情">' + name + '</a>' + (extra||'');
 }
 
 const o=D.overall, e=D.overall_ex;
