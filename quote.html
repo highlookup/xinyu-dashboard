@@ -22,8 +22,12 @@ body{background:var(--bg);color:var(--fg);font-family:-apple-system,"PingFang SC
 .cell{background:var(--card);padding:9px 12px}
 .cell .k{color:var(--dim);font-size:11px;margin-bottom:3px}
 .cell .v{font-size:14px;font-variant-numeric:tabular-nums}
-.sec-title{font-size:13px;color:var(--dim);margin:16px 0 8px}
-canvas{width:100%;height:180px;display:block;background:var(--card);border:1px solid var(--line);border-radius:8px}
+.sec-title{font-size:13px;color:var(--dim);margin:16px 0 8px;display:flex;justify-content:space-between;align-items:center}
+.tabs{display:flex;gap:4px}
+.tab{font-size:12px;padding:4px 10px;border-radius:99px;background:var(--card);color:var(--dim);border:1px solid var(--line);cursor:pointer;user-select:none}
+.tab.on{background:#1f6feb;color:#fff;border-color:#1f6feb}
+.tab:active{background:#16223a}
+canvas{width:100%;height:210px;display:block;background:var(--card);border:1px solid var(--line);border-radius:8px}
 .err{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;color:var(--dim);font-size:14px;line-height:1.7;margin-top:16px}
 .foot{text-align:center;color:#484f58;font-size:10px;margin-top:16px}
 </style>
@@ -43,8 +47,15 @@ canvas{width:100%;height:180px;display:block;background:var(--card);border:1px s
     <div class="cell"><div class="k">换手率</div><div class="v" id="tr">--</div></div>
     <div class="cell"><div class="k">振幅</div><div class="v" id="amp">--</div></div>
   </div>
-  <div class="sec-title">近 60 个交易日收盘价</div>
-  <canvas id="cv" width="720" height="360"></canvas>
+  <div class="sec-title"><span id="cvtitle">走势图</span>
+    <span class="tabs">
+      <span class="tab" data-p="min">分时</span>
+      <span class="tab on" data-p="day">日</span>
+      <span class="tab" data-p="week">周</span>
+      <span class="tab" data-p="month">月</span>
+    </span>
+  </div>
+  <canvas id="cv" width="720" height="420"></canvas>
 </div>
 <div class="err" id="er" hidden></div>
 <div class="foot">数据来源：腾讯财经免费行情接口 · 本页为看板附属页，无广告无追踪</div>
@@ -61,6 +72,174 @@ function cls(v,base){var n=parseFloat(v),b=parseFloat(base);if(isNaN(n)||isNaN(b
 function fmtAmt(w){w=parseFloat(w);if(isNaN(w))return'--';if(w>=1e8)return(w/1e8).toFixed(2)+'亿';if(w>=1e4)return(w/1e4).toFixed(2)+'万';return w.toFixed(0);}
 function showErr(msg){var er=document.getElementById('er');document.getElementById('main').hidden=true;er.hidden=false;er.textContent=msg;}
 function showMain(){document.getElementById('main').hidden=false;document.getElementById('er').hidden=true;}
+function canvasBg(){var cv=document.getElementById('cv');var ctx=cv.getContext('2d');ctx.fillStyle='#161b22';ctx.fillRect(0,0,cv.width,cv.height);return ctx;}
+function drawFail(){var ctx=canvasBg();ctx.fillStyle='#8b949e';ctx.font='20px sans-serif';ctx.textAlign='center';ctx.fillText('走势图加载失败',ctx.canvas.width/2,ctx.canvas.height/2);}
+// ══ 图表框架：价格区 + 成交量区，返回坐标函数 ══
+var CV=document.getElementById('cv'),W=CV.width,H=CV.height;
+function frame(lo,hi,vmax){
+  var L=8,R=58,T=10,B=30,VMID=H-B-72;
+  var pw=W-L-R,ph=VMID-T,vh=H-B-VMID-8;
+  if(hi===lo){hi=lo+0.01;}
+  return {L:L,R:R,T:T,B:B,VMID:VMID,pw:pw,ph:ph,vh:vh,
+    y:function(v){return T+ph*(1-(v-lo)/(hi-lo));},
+    vy:function(v){return H-B-vh*(vmax?(v/vmax):0);}};
+}
+function gridLabels(f,lo,hi,dec,volFmt){
+  var ctx=CV.getContext('2d');
+  ctx.strokeStyle='#21262d';ctx.lineWidth=1;ctx.beginPath();
+  for(var g=0;g<=4;g++){var gy=f.T+f.ph*g/4;ctx.moveTo(f.L,gy);ctx.lineTo(W-f.R,gy);}
+  ctx.stroke();
+  ctx.beginPath();ctx.moveTo(f.L,f.VMID+4);ctx.lineTo(W-f.R,f.VMID+4);ctx.stroke();
+  ctx.fillStyle='#8b949e';ctx.font='16px sans-serif';ctx.textAlign='left';
+  for(var g2=0;g2<=4;g2++){var gv=hi-(hi-lo)*g2/4;ctx.fillText(gv.toFixed(dec),W-f.R+4,f.T+f.ph*g2/4+5);}
+  ctx.fillText('量 '+volFmt, f.L+4, f.VMID+22);
+}
+function dateLabels(f,first,last,endLabel){
+  var ctx=CV.getContext('2d');
+  ctx.fillStyle='#484f58';ctx.font='16px sans-serif';
+  ctx.textAlign='left';ctx.fillText(first,f.L,f.B-8);
+  ctx.textAlign='right';ctx.fillText(last,W-f.R,f.B-8);
+  if(endLabel){ctx.textAlign='right';ctx.fillText(endLabel,W-f.R,f.B-8);}
+}
+function volBars(f,rows){
+  var ctx=CV.getContext('2d');
+  var n=rows.length,step=f.pw/n,bw=Math.max(1.5,step*0.6);
+  rows.forEach(function(r,i){
+    ctx.fillStyle=r.c>=r.pre?'rgba(248,81,73,.55)':'rgba(63,185,80,.55)';
+    var bh=Math.abs(f.vy(r.v)-f.vy(0))||1;
+    ctx.fillRect(f.L+step*i+(step-bw)/2,f.vy(r.v),bw,bh);
+  });
+}
+// ══ 周期切换 ══
+var curP='day',loading=false,cache={};
+var tabs=document.querySelectorAll('.tab');
+tabs.forEach(function(t){t.addEventListener('click',function(){
+  if(t.classList.contains('on')||loading)return;
+  tabs.forEach(function(x){x.classList.remove('on');});
+  t.classList.add('on');
+  curP=t.getAttribute('data-p');
+  if(cache[curP])renderChart(curP,cache[curP]);
+  else loadChart(curP);
+});});
+document.getElementById('cvtitle').textContent='走势图';
+function loadChart(p){
+  loading=true;var ctx=canvasBg();
+  ctx.fillStyle='#484f58';ctx.font='18px sans-serif';ctx.textAlign='center';
+  ctx.fillText('加载中…',W/2,H/2);
+  var done=function(rows){loading=false;cache[p]=rows;renderChart(p,rows);};
+  var fail=function(){loading=false;drawFail();};
+  if(p==='min'){loadMinute(done,fail);}
+  else{
+    var n=(p==='day')?90:(p==='week')?80:36;
+    fetch('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param='+sym+','+p+',,,'+n+',qfq',{referrerPolicy:'no-referrer'})
+    .then(function(r){return r.text();})
+    .then(function(t){
+      var j=JSON.parse(t.replace(/^[^(]*\(/,'').replace(/\);?$/,''));
+      var d=j&&j.data&&j.data[sym];
+      var arr=d&&(d['qfq'+p]||d[p]);
+      if(!arr||!arr.length)throw new Error('nodata');
+      var rows=arr.map(function(r){return{d:r[0],o:parseFloat(r[1]),c:parseFloat(r[2]),h:parseFloat(r[3]),l:parseFloat(r[4]),v:parseFloat(r[5]),pre:parseFloat(arr[0][1])};});
+      // pre 取前一根收盘，实现涨跌红绿
+      for(var i=rows.length-1;i>0;i--)rows[i].pre=rows[i-1].c;
+      done(rows);
+    }).catch(fail);
+  }
+}
+// ══ 分时：web.ifzq.gtimg.cn/appstock/app/minute/query ══
+function loadMinute(done,fail){
+  fetch('https://web.ifzq.gtimg.cn/appstock/app/minute/query?code='+sym,{referrerPolicy:'no-referrer'})
+  .then(function(r){return r.json();})
+  .then(function(j){
+    var d=j&&j.data&&j.data[sym],data=d&&d.data&&d.data.data;
+    if(!data||!data.length)throw new Error('nominute');
+    var rows=data.map(function(s){
+      var p=s.split(' ');
+      return {t:p[0],c:parseFloat(p[1]),v:parseFloat(p[2])};
+    }).filter(function(r){return!isNaN(r.c);});
+    rows.forEach(function(r,i){r.pre=i?(rows[i-1].c):parseFloat(d.qt&&d.qt[sym]&&d.qt[sym][4]||rows[0].c);});
+    rows.date=d.date||'';
+    done(rows);
+  }).catch(fail);
+}
+// ══ 分时渲染：价格曲线 + 均价（渐变填充）+ 昨收基准线 ══
+function renderMinute(rows){
+  var ctx=CV.getContext('2d');
+  ctx.fillStyle='#161b22';ctx.fillRect(0,0,W,H);
+  var cs=rows.map(function(r){return r.c;});
+  var pc=rows[0].pre;
+  var lo=Math.min.apply(null,cs),hi=Math.max.apply(null,cs);
+  lo=Math.min(lo,pc);hi=Math.max(hi,pc);
+  var pad=(hi-lo)*0.15||hi*0.01;lo-=pad;hi+=pad;
+  var vmax=0;rows.forEach(function(r){vmax=Math.max(vmax,r.v||0);});
+  var f=frame(lo,hi,vmax);
+  // 昨收基准虚线
+  ctx.strokeStyle='#58a6ff';ctx.setLineDash([6,5]);ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(f.L,f.y(pc));ctx.lineTo(W-f.R,f.y(pc));ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle='#58a6ff';ctx.font='15px sans-serif';ctx.textAlign='left';
+  ctx.fillText('昨收 '+pc.toFixed(2),f.L+4,f.y(pc)-6);
+  gridLabels(f,lo,hi,2,'峰值 '+fmtAmt(vmax));
+  // 价格曲线+填充
+  var n=rows.length;
+  var x=function(i){return f.L+f.pw*i/Math.max(1,n-1);};
+  var colUp='#f85149',colDn='#3fb950';
+  var last=cs[n-1];
+  var col=last>=pc?colUp:colDn;
+  ctx.beginPath();
+  rows.forEach(function(r,i){var px=x(i),py=f.y(r.c);i?ctx.lineTo(px,py):ctx.moveTo(px,py);});
+  ctx.strokeStyle=col;ctx.lineWidth=2;ctx.stroke();
+  ctx.lineTo(x(n-1),f.VMID+4);ctx.lineTo(x(0),f.VMID+4);ctx.closePath();
+  ctx.fillStyle=last>=pc?'rgba(248,81,73,.10)':'rgba(63,185,80,.10)';ctx.fill();
+  // 分时均量柱
+  var step=f.pw/n;
+  rows.forEach(function(r,i){
+    if(!r.v)return;
+    ctx.fillStyle=r.c>=r.pre?'rgba(248,81,73,.4)':'rgba(63,185,80,.4)';
+    ctx.fillRect(x(i)-1.5,f.vy(r.v),3,f.vy(0)-f.vy(r.v)||1);
+  });
+  // 末点价
+  var ly=f.y(last);
+  ctx.fillStyle=col;ctx.beginPath();ctx.arc(x(n-1),ly,4,0,Math.PI*2);ctx.fill();
+  ctx.font='bold 17px sans-serif';ctx.textAlign='right';
+  ctx.fillText(last.toFixed(2),W-f.R-4,ly-8);
+  // 时间标签：0930 / 1130/1300 / 1500
+  var mid=rows[Math.floor(n/2)];
+  ctx.fillStyle='#484f58';ctx.font='15px sans-serif';
+  ctx.textAlign='left';ctx.fillText('09:30',f.L,f.B-8);
+  ctx.textAlign='center';ctx.fillText('11:30/13:00',f.L+f.pw/2,f.B-8);
+  ctx.textAlign='right';ctx.fillText('15:00',W-f.R,f.B-8);
+  if(rows.date){ctx.textAlign='right';ctx.fillStyle='#484f58';ctx.fillText('交易日 '+String(rows.date).replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3'),W-f.R,f.T+12);}
+}
+// ══ 日/周/月：蜡烛图 + 成交量 ══
+function renderBars(rows,p){
+  var ctx=CV.getContext('2d');
+  ctx.fillStyle='#161b22';ctx.fillRect(0,0,W,H);
+  var ls=rows.map(function(r){return r.l;}),hs=rows.map(function(r){return r.h;});
+  var lo=Math.min.apply(null,ls),hi=Math.max.apply(null,hs);
+  var pad=(hi-lo)*0.08||hi*0.01;lo-=pad;hi+=pad;
+  var vmax=0;rows.forEach(function(r){vmax=Math.max(vmax,r.v);});
+  var f=frame(lo,hi,vmax);
+  gridLabels(f,lo,hi,2,'峰值 '+fmtAmt(vmax));
+  var n=rows.length,step=f.pw/n;
+  var bw=Math.max(2,step*0.62);
+  var cw=Math.min(bw,step-1);
+  rows.forEach(function(r,i){
+    var up=r.c>=r.o;
+    var col=up?'#f85149':'#3fb950';
+    var cx=f.L+step*i+step/2;
+    ctx.strokeStyle=col;ctx.lineWidth=1.5;
+    ctx.beginPath();ctx.moveTo(cx,f.y(r.h));ctx.lineTo(cx,f.y(r.l));ctx.stroke();
+    var yo=f.y(Math.max(r.o,r.c)),yc=f.y(Math.min(r.o,r.c));
+    ctx.fillStyle=col;
+    if(up){ctx.fillRect(cx-cw/2,yo,cw,Math.max(1,yc-yo));}
+    else{ctx.fillRect(cx-cw/2,yo,cw,Math.max(1,yc-yo));}
+  });
+  volBars(f,rows);
+  dateLabels(f,rows[0].d.slice(5),rows[n-1].d.slice(5));
+}
+function renderChart(p,rows){
+  document.getElementById('cvtitle').textContent=(p==='min'?'分时（'+rows.length+'分钟）':(p==='day'?'日K（近90日）':(p==='week'?'周K（近80周）':'月K（近36月）')));
+  if(p==='min')renderMinute(rows);else renderBars(rows,p);
+}
 // ── 实时行情：qt.gtimg.cn 返回 GBK 编码 ──
 fetch('https://qt.gtimg.cn/q='+sym,{referrerPolicy:'no-referrer'})
  .then(function(r){return r.arrayBuffer();})
@@ -85,56 +264,9 @@ fetch('https://qt.gtimg.cn/q='+sym,{referrerPolicy:'no-referrer'})
   document.getElementById('amt').textContent=fmtAmt(parseFloat(f[37]||'0')*1e4);
   document.getElementById('tr').textContent=f[38]?f[38]+'%':'--';
   document.getElementById('amp').textContent=f[43]?f[43]+'%':'--';
-  showMain();drawKline();
+  showMain();loadChart(curP);
  })
  .catch(function(){showErr('行情数据获取失败，请下拉刷新重试。');});
-// ── 近60日K线（前复权），画收盘价折线 + 成交量柱 ──
-function drawKline(){
- fetch('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param='+sym+',day,,,60,qfq',{referrerPolicy:'no-referrer'})
- .then(function(r){return r.text();})
- .then(function(t){
-  var j=JSON.parse(t.replace(/^[^(]*\(/,'').replace(/\);?$/,''));
-  var d=j&&j.data&&j.data[sym],arr=d&&(d.qfqday||d.day);
-  if(!arr||!arr.length)throw new Error('nokline');
-  var cv=document.getElementById('cv'),W=cv.width,H=cv.height;
-  var ctx=cv.getContext('2d');
-  ctx.fillStyle='#161b22';ctx.fillRect(0,0,W,H);
-  var rows=arr.map(function(r){return{d:r[0],c:parseFloat(r[2])};});
-  var cs=rows.map(function(r){return r.c;});
-  var min=Math.min.apply(null,cs),max=Math.max.apply(null,cs);
-  if(max===min){max+=0.01;min-=0.01;}
-  var pad=(max-min)*0.12;min-=pad;max+=pad;
-  var L=8,R=54,T=10,B=28,pw=W-L-R,ph=H-T-B;
-  var x=function(i){return L+pw*i/(rows.length-1);};
-  var y=function(v){return T+ph*(1-(v-min)/(max-min));};
-  // 网格
-  ctx.strokeStyle='#21262d';ctx.lineWidth=1;ctx.beginPath();
-  for(var g=0;g<=4;g++){var gy=T+ph*g/4;ctx.moveTo(L,gy);ctx.lineTo(W-R,gy);}
-  ctx.stroke();
-  // 价格标签
-  ctx.fillStyle='#8b949e';ctx.font='18px sans-serif';ctx.textAlign='left';
-  for(var g2=0;g2<=4;g2++){var gv=max-(max-min)*g2/4;ctx.fillText(gv.toFixed(2),W-R+4,T+ph*g2/4+6);}
-  // 折线（首尾涨跌配色）
-  var first=cs[0],last=cs[cs.length-1];
-  var col=last>first?'#f85149':(last<first?'#3fb950':'#8b949e');
-  ctx.strokeStyle=col;ctx.lineWidth=2.5;ctx.beginPath();
-  rows.forEach(function(r,i){var px2=x(i),py=y(r.c);i?ctx.lineTo(px2,py):ctx.moveTo(px2,py);});
-  ctx.stroke();
-  // 末点与最新价
-  var lx=x(rows.length-1),ly=y(last);
-  ctx.fillStyle=col;ctx.beginPath();ctx.arc(lx,ly,5,0,Math.PI*2);ctx.fill();
-  ctx.font='bold 20px sans-serif';ctx.textAlign='right';
-  ctx.fillText(last.toFixed(2),W-R-6,ly-8);
-  // 起止日期
-  ctx.fillStyle='#484f58';ctx.font='16px sans-serif';ctx.textAlign='left';
-  ctx.fillText(rows[0].d.slice(5),L,H-8);ctx.textAlign='right';
-  ctx.fillText(rows[rows.length-1].d.slice(5),W-R,H-8);
- })
- .catch(function(){var cv=document.getElementById('cv');var ctx=cv.getContext('2d');
-  ctx.fillStyle='#161b22';ctx.fillRect(0,0,cv.width,cv.height);
-  ctx.fillStyle='#8b949e';ctx.font='20px sans-serif';ctx.textAlign='center';
-  ctx.fillText('走势图加载失败',cv.width/2,cv.height/2);});
-}
 })();
 </script>
 </body>
