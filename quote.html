@@ -13,8 +13,10 @@ body{background:var(--bg);color:var(--fg);font-family:-apple-system,"PingFang SC
 .top h1{font-size:20px;font-weight:600}
 .top .code{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
 .top .mkt{color:var(--dim);font-size:11px;border:1px solid var(--line);border-radius:4px;padding:1px 5px}
-.top .pools{display:inline-flex;gap:4px;flex-wrap:wrap;align-items:baseline}
-.tag{font-size:11px;border:1px solid #1f6feb55;border-radius:99px;padding:1px 8px;background:#1f6feb1a;color:#79b8ff}
+.top .pools{display:inline-flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
+.pool{display:inline-flex;flex-direction:column;align-items:flex-start;gap:2px}
+.tag{font-size:11px;line-height:1.4;border:1px solid #1f6feb55;border-radius:99px;padding:1px 8px;background:#1f6feb1a;color:#79b8ff}
+.ptime{font-size:10px;line-height:1.2;color:#6e7681;font-variant-numeric:tabular-nums;padding-left:2px}
 .price-row{display:flex;align-items:baseline;gap:10px;margin:14px 0 4px}
 .price{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
 .chg{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
@@ -72,19 +74,23 @@ function cls(v,base){var n=parseFloat(v),b=parseFloat(base);if(isNaN(n)||isNaN(b
 function fmtAmt(w){w=parseFloat(w);if(isNaN(w))return'--';if(w>=1e8)return(w/1e8).toFixed(2)+'亿';if(w>=1e4)return(w/1e4).toFixed(2)+'万';return w.toFixed(0);}
 function showErr(msg){var er=document.getElementById('er');document.getElementById('main').hidden=true;er.hidden=false;er.textContent=msg;}
 function showMain(){document.getElementById('main').hidden=false;document.getElementById('er').hidden=true;}
-// ══ 预警策略标签：同目录 pools_map.json 里查该股出现过的全部策略 ══
+// ══ 预警策略标签：同目录 pools_map.json 里查该股出现过的全部策略及各自预警时间 ══
+// 结构：{code6: [[策略中文名, "MM-DD HH:MM:SS"], ...]}
 function loadPools(){
   fetch('pools_map.json',{referrerPolicy:'no-referrer'})
   .then(function(r){return r.json();})
   .then(function(m){
-    var s=m[code];
-    if(!s)return;
-    var names=s.split('|');
-    document.getElementById('pools').innerHTML=names.map(function(n){
-      return '<span class="tag">'+n+'</span>';
+    var arr=m[code];
+    if(!arr||!arr.length)return;
+    document.getElementById('pools').innerHTML=arr.map(function(it){
+      var nm=it[0]||'',tm=it[1]||'';
+      return '<span class="pool"><span class="tag">'+esc(nm)+'</span>'+
+        (tm?'<span class="ptime">'+esc(tm)+'</span>':'')+'</span>';
     }).join('');
   }).catch(function(){});
 }
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function canvasBg(){var cv=document.getElementById('cv');var ctx=cv.getContext('2d');ctx.fillStyle='#161b22';ctx.fillRect(0,0,cv.width,cv.height);return ctx;}
 function drawFail(){var ctx=canvasBg();ctx.fillStyle='#8b949e';ctx.font='20px sans-serif';ctx.textAlign='center';ctx.fillText('走势图加载失败',ctx.canvas.width/2,ctx.canvas.height/2);}
 // ══ 图表框架：价格区 + 成交量区，返回坐标函数 ══
