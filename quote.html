@@ -32,7 +32,11 @@ body{background:var(--bg);color:var(--fg);font-family:-apple-system,"PingFang SC
 .tab{font-size:12px;padding:4px 10px;border-radius:99px;background:var(--card);color:var(--dim);border:1px solid var(--line);cursor:pointer;user-select:none}
 .tab.on{background:#1f6feb;color:#fff;border-color:#1f6feb}
 .tab:active{background:#16223a}
-canvas{width:100%;height:210px;display:block;background:var(--card);border:1px solid var(--line);border-radius:8px}
+canvas{width:100%;height:210px;display:block;background:var(--card);border:1px solid var(--line);border-radius:8px;touch-action:pan-y;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.range{margin-top:6px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:34px;font-variant-numeric:tabular-nums}
+.range .rgd{color:var(--dim);line-height:1.4}
+.range .rgd.on{color:var(--fg);font-weight:600}
+.range .rgv{font-weight:700;white-space:nowrap;line-height:1.4}
 .err{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;color:var(--dim);font-size:14px;line-height:1.7;margin-top:16px}
 </style>
 </head>
@@ -63,6 +67,7 @@ canvas{width:100%;height:210px;display:block;background:var(--card);border:1px s
     </span>
   </div>
   <canvas id="cv" width="720" height="420"></canvas>
+  <div class="range" id="rg"><span class="rgd" id="rgd">左右滑动K线看区间涨幅</span><span class="rgv" id="rgv"></span></div>
 </div>
 <div class="err" id="er" hidden></div>
 <script>
@@ -147,6 +152,7 @@ tabs.forEach(function(t){t.addEventListener('click',function(){
   tabs.forEach(function(x){x.classList.remove('on');});
   t.classList.add('on');
   curP=t.getAttribute('data-p');
+  SEL=-1;
   if(cache[curP])renderChart(curP,cache[curP]);
   else loadChart(curP);
 });});
@@ -209,8 +215,7 @@ function renderMinute(rows){
   gridLabels(f,lo,hi,2,'峰值 '+fmtAmt(vmax));
   // 价格曲线+填充
   var n=rows.length;
-  var x=function(i){return f.L+f.pw*i/Math.max(1,n-1);};
-  var colUp='#f85149',colDn='#3fb950';
+  var x=function(i){return f.L+f.pw*i/Math.max(1,n-1);};  var colUp='#f85149',colDn='#3fb950';
   var last=cs[n-1];
   var col=last>=pc?colUp:colDn;
   ctx.beginPath();
@@ -237,6 +242,10 @@ function renderMinute(rows){
   ctx.textAlign='center';ctx.fillText('11:30/13:00',f.L+f.pw/2,f.B-8);
   ctx.textAlign='right';ctx.fillText('15:00',W-f.R,f.B-8);
   if(rows.date){ctx.textAlign='right';ctx.fillStyle='#484f58';ctx.fillText('交易日 '+String(rows.date).replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3'),W-f.R,f.T+12);}
+  var sMin=f.pw/Math.max(1,n-1);
+  setGeom({f:f,n:n,
+    xc:function(i){return f.L+sMin*i;},
+    hit:function(x){var i=Math.round((x-f.L)/sMin);return i<0?0:(i>n-1?n-1:i);}});
 }
 // ══ 日/周/月：蜡烛图 + 成交量 ══
 function renderBars(rows,p){
@@ -264,11 +273,98 @@ function renderBars(rows,p){
   });
   volBars(f,rows);
   dateLabels(f,rows[0].d.slice(5),rows[n-1].d.slice(5));
+  var step2=f.pw/n;
+  setGeom({f:f,n:n,
+    xc:function(i){return f.L+step2*i+step2/2;},
+    hit:function(x){var i=Math.round((x-f.L-step2/2)/step2);return i<0?0:(i>n-1?n-1:i);}});
+}
+// ══ 十字光标：按住/滑动 K 线，底部面积条显示选中日与至今涨幅 ══
+var GEOM=null,SEL=-1,CURP='day',CURROWS=[],LIVED='';
+function setGeom(g){GEOM=g;}
+function selRow(){return(CURROWS&&SEL>=0&&SEL<CURROWS.length)?CURROWS[SEL]:null;}
+function pctTxt(v){return(v>0?'+':'')+v.toFixed(2)+'%';}
+function selLabel(){
+  var r=selRow();if(!r)return'';
+  if(CURP==='min'){
+    var raw=String(CURROWS.date||LIVED||'');
+    var d=raw.indexOf('-')>0?raw.replace(/-/g,'/'):raw.replace(/^(\d{4})(\d{2})(\d{2})$/,'$1/$2/$3');
+    var t=String(r.t||'');if(t.length===4)t=t.slice(0,2)+':'+t.slice(2);
+    return (d?d+' ':'')+t;
+  }
+  return String(r.d||'').replace(/-/g,'/');
+}
+function updateRangeBar(){
+  var dEl=document.getElementById('rgd'),vEl=document.getElementById('rgv'),r=selRow();
+  if(!r){
+    dEl.className='rgd';
+    dEl.textContent=(CURP==='min'?'左右滑动分时看区间涨幅':'左右滑动K线看区间涨幅');
+    vEl.textContent='';vEl.style.color='#8b949e';return;
+  }
+  var last=CURROWS[CURROWS.length-1],base=r.c,pct=base?((last.c-base)/base*100):0;
+  dEl.className='rgd on';dEl.textContent=selLabel();
+  vEl.textContent=(CURP==='min'?'至最新 ':'至今涨幅 ')+pctTxt(pct);
+  vEl.style.color=pct>0?'#f85149':(pct<0?'#3fb950':'#8b949e');
+}
+function drawCross(){
+  var f=GEOM&&GEOM.f;if(!f)return;
+  var r=selRow();if(!r)return;
+  var ctx=CV.getContext('2d'),cx=GEOM.xc(SEL);
+  ctx.save();
+  ctx.globalAlpha=.9;ctx.strokeStyle='#e6edf3';ctx.lineWidth=1.2;
+  ctx.beginPath();ctx.moveTo(cx,f.T);ctx.lineTo(cx,H-f.B);ctx.stroke();
+  var py=f.y(r.c);
+  if(py>=f.T-1&&py<=f.VMID+1){
+    ctx.setLineDash([4,4]);ctx.beginPath();ctx.moveTo(f.L,py);ctx.lineTo(W-f.R,py);ctx.stroke();ctx.setLineDash([]);
+    var lbl=Number(r.c).toFixed(2);
+    ctx.globalAlpha=1;ctx.font='bold 15px sans-serif';ctx.textAlign='left';
+    var tw=ctx.measureText(lbl).width+12;
+    ctx.fillStyle='#1f6feb';ctx.fillRect(f.L+1,py-10,tw,20);
+    ctx.fillStyle='#ffffff';ctx.fillText(lbl,f.L+6,py+5);
+    ctx.beginPath();ctx.fillStyle='#e6edf3';ctx.arc(cx,py,3,0,Math.PI*2);ctx.fill();
+  }
+  ctx.restore();
 }
 function renderChart(p,rows){
+  CURP=p;CURROWS=rows;
   document.getElementById('cvtitle').textContent=(p==='min'?'分时（'+rows.length+'分钟）':(p==='day'?'日K（近90日）':(p==='week'?'周K（近80周）':'月K（近36月）')));
   if(p==='min')renderMinute(rows);else renderBars(rows,p);
+  if(SEL>=rows.length)SEL=rows.length-1;
+  drawCross();updateRangeBar();
 }
+// 指针交互：先横后纵，纵向滑动交给页面滚动
+var dragging=false,startX=0,startY=0,moved=false,cancelled=false;
+function idxFromX(cx){
+  if(!GEOM)return-1;
+  var rc=CV.getBoundingClientRect();
+  if(!rc.width)return-1;
+  var x=(cx-rc.left)*(W/rc.width);
+  return GEOM.hit(x);
+}
+function pickAt(i){
+  if(i<0||!CURROWS||i>=CURROWS.length||i===SEL)return;
+  SEL=i;renderChart(CURP,CURROWS);
+}
+CV.addEventListener('pointerdown',function(ev){
+  if(!GEOM)return;
+  dragging=true;moved=false;cancelled=false;startX=ev.clientX;startY=ev.clientY;
+  try{CV.setPointerCapture(ev.pointerId);}catch(e){}
+  pickAt(idxFromX(ev.clientX)); // 按下立即出现十字光标
+});
+CV.addEventListener('pointermove',function(ev){
+  if(!dragging)return;
+  var dx=ev.clientX-startX,dy=ev.clientY-startY;
+  if(!moved){
+    if(Math.abs(dx)<5&&Math.abs(dy)<5)return;
+    if(Math.abs(dy)>Math.abs(dx)+2){dragging=false;cancelled=true;return;} // 纵向交给页面滚动
+    moved=true;
+  }
+  pickAt(idxFromX(ev.clientX));
+});
+CV.addEventListener('pointerup',function(ev){
+  if(!moved&&!cancelled)pickAt(idxFromX(ev.clientX)); // 单击精确定位
+  dragging=false;moved=false;cancelled=false;
+});
+CV.addEventListener('pointercancel',function(ev){dragging=false;moved=false;cancelled=false;});
 // ── 实时行情：qt.gtimg.cn 返回 GBK 编码 ──
 fetch('https://qt.gtimg.cn/q='+sym,{referrerPolicy:'no-referrer'})
  .then(function(r){return r.arrayBuffer();})
@@ -287,6 +383,7 @@ fetch('https://qt.gtimg.cn/q='+sym,{referrerPolicy:'no-referrer'})
   if(rawT.length>=14){tShow=rawT.slice(0,4)+'-'+rawT.slice(4,6)+'-'+rawT.slice(6,8)+' '+rawT.slice(8,10)+':'+rawT.slice(10,12);}
   else if(rawT.length>=12){tShow=rawT.slice(0,4)+'-'+rawT.slice(4,6)+'-'+rawT.slice(6,8)+' '+rawT.slice(8,10)+':'+rawT.slice(10,12);}
   else if(f[30]){tShow=f[30];}
+  if(rawT.length>=8){LIVED=rawT.slice(0,4)+'-'+rawT.slice(4,6)+'-'+rawT.slice(6,8);}
   document.getElementById('tm').textContent='行情时间 '+tShow;
   document.getElementById('op').textContent=f[5]||'--';
   document.getElementById('pc').textContent=pc;
