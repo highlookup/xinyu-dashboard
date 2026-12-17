@@ -13,10 +13,10 @@ body{background:var(--bg);color:var(--fg);font-family:-apple-system,"PingFang SC
 .top h1{font-size:20px;font-weight:600}
 .top .code{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
 .top .mkt{color:var(--dim);font-size:11px;border:1px solid var(--line);border-radius:4px;padding:1px 5px}
-.top .pools{display:inline-flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
-.pool{display:inline-flex;flex-direction:column;align-items:flex-start;gap:2px}
-.tag{font-size:11px;line-height:1.4;border:1px solid #1f6feb55;border-radius:99px;padding:1px 8px;background:#1f6feb1a;color:#79b8ff}
-.ptime{font-size:10px;line-height:1.2;color:#6e7681;font-variant-numeric:tabular-nums;padding-left:2px}
+.top .pools{display:inline-flex;gap:10px;flex-wrap:wrap;align-items:flex-start}
+.pool{display:inline-flex;flex-direction:column;align-items:center;gap:2px}
+.tag{font-size:11px;line-height:1.4;border:1px solid #1f6feb55;border-radius:99px;padding:1px 8px;background:#1f6feb1a;color:#79b8ff;white-space:nowrap}
+.pdate{font-size:10px;line-height:1.2;color:#8b949e;font-variant-numeric:tabular-nums;white-space:nowrap}
 .price-row{display:flex;align-items:baseline;gap:10px;margin:14px 0 4px}
 .price{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
 .chg{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
@@ -74,18 +74,24 @@ function cls(v,base){var n=parseFloat(v),b=parseFloat(base);if(isNaN(n)||isNaN(b
 function fmtAmt(w){w=parseFloat(w);if(isNaN(w))return'--';if(w>=1e8)return(w/1e8).toFixed(2)+'亿';if(w>=1e4)return(w/1e4).toFixed(2)+'万';return w.toFixed(0);}
 function showErr(msg){var er=document.getElementById('er');document.getElementById('main').hidden=true;er.hidden=false;er.textContent=msg;}
 function showMain(){document.getElementById('main').hidden=false;document.getElementById('er').hidden=true;}
-// ══ 预警策略标签：同目录 pools_map.json 里查该股出现过的全部策略及各自预警时间 ══
-// 结构：{code6: [[策略中文名, "MM-DD HH:MM:SS"], ...]}
+// ══ 预警策略标签：同目录 pools_map.json 里查该股出现过的全部策略及各自预警日期 ══
+// 结构：{code6: [[策略中文名, "MM-DD"], ...]}；兼容旧版 "策略A|策略B" 字符串格式
+// 带时间戳参数绕过浏览器/CDN 缓存，确保手机看到最新数据
 function loadPools(){
-  fetch('pools_map.json',{referrerPolicy:'no-referrer'})
+  fetch('pools_map.json?v='+Date.now(),{cache:'no-store',referrerPolicy:'no-referrer'})
   .then(function(r){return r.json();})
   .then(function(m){
-    var arr=m[code];
-    if(!arr||!arr.length)return;
+    var v=m[code];
+    if(!v)return;
+    var arr;
+    if(typeof v==='string'){ // 旧格式兼容
+      arr=v.split('|').filter(Boolean).map(function(n){return [n,''];});
+    }else{arr=v;}
+    if(!arr.length)return;
     document.getElementById('pools').innerHTML=arr.map(function(it){
-      var nm=it[0]||'',tm=it[1]||'';
+      var nm=it[0]||'',dt=it[1]||'';
       return '<span class="pool"><span class="tag">'+esc(nm)+'</span>'+
-        (tm?'<span class="ptime">'+esc(tm)+'</span>':'')+'</span>';
+        (dt?'<span class="pdate">'+esc(dt)+'</span>':'')+'</span>';
     }).join('');
   }).catch(function(){});
 }
@@ -272,7 +278,12 @@ fetch('https://qt.gtimg.cn/q='+sym,{referrerPolicy:'no-referrer'})
   document.getElementById('px').textContent=px;
   var cgEl=document.getElementById('cg');cgEl.className='chg '+c;
   cgEl.textContent=(parseFloat(chg)>=0?'+':'')+chg+'（'+(parseFloat(pct)>=0?'+':'')+pct+'%）';
-  document.getElementById('tm').textContent='行情时间 '+(f[30]||'--').replace(/^(\d{4})(\d{2})(\d{2})(\d{2}):(\d{2}).*/,'$1-$2-$3 $4:$5');
+  var rawT=String(f[30]||'').replace(/\D/g,'');
+  var tShow='--';
+  if(rawT.length>=14){tShow=rawT.slice(0,4)+'-'+rawT.slice(4,6)+'-'+rawT.slice(6,8)+' '+rawT.slice(8,10)+':'+rawT.slice(10,12);}
+  else if(rawT.length>=12){tShow=rawT.slice(0,4)+'-'+rawT.slice(4,6)+'-'+rawT.slice(6,8)+' '+rawT.slice(8,10)+':'+rawT.slice(10,12);}
+  else if(f[30]){tShow=f[30];}
+  document.getElementById('tm').textContent='行情时间 '+tShow;
   document.getElementById('op').textContent=f[5]||'--';
   document.getElementById('pc').textContent=pc;
   var hi=document.getElementById('hi'),lo=document.getElementById('lo');
