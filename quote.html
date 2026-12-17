@@ -19,11 +19,10 @@ body{background:var(--bg);color:var(--fg);font-family:-apple-system,"PingFang SC
 .pool{display:inline-flex;flex-direction:column;align-items:center;gap:2px}
 .tag{font-size:11px;line-height:1.4;border:1px solid #1f6feb55;border-radius:99px;padding:1px 8px;background:#1f6feb1a;color:#79b8ff;white-space:nowrap}
 .pdate{font-size:10px;line-height:1.2;color:#8b949e;font-variant-numeric:tabular-nums;white-space:nowrap}
-.price-row{display:flex;align-items:baseline;gap:10px;margin:14px 0 4px}
+.price-row{display:flex;align-items:baseline;gap:10px;margin:10px 0 12px}
 .price{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
 .chg{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
 .up{color:var(--up)}.down{color:var(--down)}.flat{color:var(--flat)}
-.time{color:var(--dim);font-size:11px;margin-bottom:12px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .cell{background:var(--card);padding:9px 12px}
 .cell .k{color:var(--dim);font-size:11px;margin-bottom:3px}
@@ -48,7 +47,6 @@ canvas{width:100%;height:210px;display:block;background:var(--card);border:1px s
 </div>
 <div id="main" hidden>
   <div class="price-row"><span class="price" id="px">--</span><span class="chg" id="cg">--</span></div>
-  <div class="time" id="tm"></div>
   <div class="grid">
     <div class="cell"><div class="k">今开</div><div class="v" id="op">--</div></div>
     <div class="cell"><div class="k">昨收</div><div class="v" id="pc">--</div></div>
@@ -387,12 +385,7 @@ fetch('https://qt.gtimg.cn/q='+sym,{referrerPolicy:'no-referrer'})
   var cgEl=document.getElementById('cg');cgEl.className='chg '+c;
   cgEl.textContent=(parseFloat(chg)>=0?'+':'')+chg+'（'+(parseFloat(pct)>=0?'+':'')+pct+'%）';
   var rawT=String(f[30]||'').replace(/\D/g,'');
-  var tShow='--';
-  if(rawT.length>=14){tShow=rawT.slice(0,4)+'-'+rawT.slice(4,6)+'-'+rawT.slice(6,8)+' '+rawT.slice(8,10)+':'+rawT.slice(10,12);}
-  else if(rawT.length>=12){tShow=rawT.slice(0,4)+'-'+rawT.slice(4,6)+'-'+rawT.slice(6,8)+' '+rawT.slice(8,10)+':'+rawT.slice(10,12);}
-  else if(f[30]){tShow=f[30];}
   if(rawT.length>=8){LIVED=rawT.slice(0,4)+'-'+rawT.slice(4,6)+'-'+rawT.slice(6,8);}
-  document.getElementById('tm').textContent='行情时间 '+tShow;
   document.getElementById('op').textContent=f[5]||'--';
   document.getElementById('pc').textContent=pc;
   var hi=document.getElementById('hi'),lo=document.getElementById('lo');
