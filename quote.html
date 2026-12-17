@@ -10,11 +10,12 @@
 *{margin:0;padding:0;box-sizing:border-box}
 body{background:var(--bg);color:var(--fg);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;padding:12px;max-width:480px;margin:0 auto;-webkit-tap-highlight-color:transparent}
 .top{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
-.top h1{font-size:20px;font-weight:600;line-height:1.25}
+.line1{display:flex;align-items:flex-start;gap:8px;flex-wrap:nowrap;width:100%}
+.top h1{font-size:20px;font-weight:600;line-height:1.25;flex:0 0 auto}
 .sub{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .top .code{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums}
 .top .mkt{color:var(--dim);font-size:11px;border:1px solid var(--line);border-radius:4px;padding:1px 5px;line-height:1.5}
-.top .pools{display:inline-flex;gap:10px;flex-wrap:wrap;align-items:flex-start}
+.top .pools{display:flex;gap:8px 8px;flex-wrap:wrap;align-items:flex-start;flex:1 1 0;min-width:0;margin-top:4px}
 .pool{display:inline-flex;flex-direction:column;align-items:center;gap:2px}
 .tag{font-size:11px;line-height:1.4;border:1px solid #1f6feb55;border-radius:99px;padding:1px 8px;background:#1f6feb1a;color:#79b8ff;white-space:nowrap}
 .pdate{font-size:10px;line-height:1.2;color:#8b949e;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -42,8 +43,8 @@ canvas{width:100%;height:210px;display:block;background:var(--card);border:1px s
 </head>
 <body>
 <div class="top">
-  <h1 id="nm">加载中…</h1>
-  <div class="sub"><span class="code" id="cd"></span><span class="mkt" id="mk"></span><span class="pools" id="pools"></span></div>
+  <div class="line1"><h1 id="nm">加载中…</h1><span class="pools" id="pools"></span></div>
+  <div class="sub"><span class="code" id="cd"></span><span class="mkt" id="mk"></span></div>
 </div>
 <div id="main" hidden>
   <div class="price-row"><span class="price" id="px">--</span><span class="chg" id="cg">--</span></div>
@@ -97,6 +98,13 @@ function loadPools(){
       arr=v.split('|').filter(Boolean).map(function(n){return [n,''];});
     }else{arr=v;}
     if(!arr.length)return;
+    // 按预警日期由早到晚排序（无日期的排最后），同日再按策略名排
+    arr=arr.slice().sort(function(a,b){
+      var da=a[1]||'99-99',db=b[1]||'99-99';
+      if(da!==db)return da<db?-1:1;
+      var na=a[0]||'',nb=b[0]||'';
+      return na<nb?-1:(na>nb?1:0);
+    });
     document.getElementById('pools').innerHTML=arr.map(function(it){
       var nm=it[0]||'',dt=it[1]||'';
       return '<span class="pool"><span class="tag">'+esc(nm)+'</span>'+
