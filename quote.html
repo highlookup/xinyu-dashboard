@@ -23,6 +23,10 @@ body{background:var(--bg);color:var(--fg);font-family:-apple-system,"PingFang SC
 .price-row{display:flex;align-items:baseline;gap:10px;margin:10px 0 12px}
 .price{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
 .chg{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.wbtn{margin-left:auto;align-self:center;width:34px;height:34px;flex:none;border-radius:50%;border:1px solid var(--line);background:var(--card);font-size:24px;line-height:32px;text-align:center;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent;transition:background .15s}
+.wbtn:active{background:#16223a}
+.wbtn.add{color:#3fb950;border-color:#3fb95055}
+.wbtn.del{color:#f85149;border-color:#f8514955}
 .up{color:var(--up)}.down{color:var(--down)}.flat{color:var(--flat)}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .cell{background:var(--card);padding:9px 12px}
@@ -50,7 +54,7 @@ canvas{width:100%;height:210px;display:block;background:var(--card);border:1px s
   </div>
 </div>
 <div id="main" hidden>
-  <div class="price-row"><span class="price" id="px">--</span><span class="chg" id="cg">--</span></div>
+  <div class="price-row"><span class="price" id="px">--</span><span class="chg" id="cg">--</span><span id="wbtn" class="wbtn add">+</span></div>
   <div class="grid">
     <div class="cell"><div class="k">今开</div><div class="v" id="op">--</div></div>
     <div class="cell"><div class="k">昨收</div><div class="v" id="pc">--</div></div>
@@ -116,6 +120,99 @@ function loadPools(){
 }
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){
   return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+// ══ 自选跟踪按钮：+ 加入 / − 移除，与看板共用 localStorage 与云端 Gist ══
+// 判断规则与看板一致：键=代码@加入日；本地 watch_manual + 云端 watchlist 任一有该代码即算在自选
+var WBTN=document.getElementById('wbtn');
+var GID='cdfc2ec4a797381c0af60667d2c79ab8';
+function getTk(){try{return localStorage.getItem('gh_sync_token')||'';}catch(e){return'';}}
+function lsJ(k,d){try{var v=JSON.parse(localStorage.getItem(k));return v==null?d:v;}catch(e){return d;}}
+function lsS(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
+var wm=lsJ('watch_manual',[]);if(!Array.isArray(wm))wm=[];
+var wdSet=new Set(lsJ('watch_deleted',[]));
+var cloudKeys=[]; // 云端现有自选的键（打开页面时静默拉取成功才有）
+function wkey(w){return String(w.code6).padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10);}
+function todayStr(){var d=new Date(),m=d.getMonth()+1,e=d.getDate();return d.getFullYear()+'-'+(m<10?'0':'')+m+'-'+(e<10?'0':'')+e;}
+function inWatch(){
+  var s=new Set();
+  wm.forEach(function(w){if(!wdSet.has(wkey(w)))s.add(String(w.code6).padStart(6,'0'));});
+  cloudKeys.forEach(function(k){if(!wdSet.has(k))s.add(String(k.split('@')[0]));});
+  return s.has(code);
+}
+function refreshBtn(){WBTN.textContent=inWatch()?'\u2212':'+';WBTN.className=inWatch()?'wbtn del':'wbtn add';}
+function ghFetch(url,opts,t){
+  opts=opts||{};
+  opts.headers=Object.assign({'Authorization':'Bearer '+t,'Accept':'application/vnd.github+json'},opts.headers||{});
+  return fetch(url,opts).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();});
+}
+// 打开页面静默拉云端自选，判断该股是否已在列表
+function cloudState(){
+  var t=getTk();if(!t)return;
+  ghFetch('https://api.github.com/gists/'+GID,{},t).then(function(g){
+    var cloud=[];try{cloud=JSON.parse(((g.files||{})['watchlist.json']||{}).content||'[]');}catch(e){}
+    if(!Array.isArray(cloud))cloud=[];
+    cloudKeys=cloud.map(function(w){return String(w.code6||'').padStart(6,'0')+'@'+String(w.add_date||'').slice(0,10);});
+    refreshBtn();
+  }).catch(function(){});
+}
+// 静默合并推送：先拉云端最新再合并（云端 ± 本机增量），绝不全量覆盖，保留云端卖出标记
+function pushSilent(delCode){
+  var t=getTk();if(!t)return;
+  ghFetch('https://api.github.com/gists/'+GID,{},t).then(function(g){
+    var files=g.files||{};
+    var cloud=[];try{cloud=JSON.parse((files['watchlist.json']||{}).content||'[]');}catch(e){}
+    if(!Array.isArray(cloud))cloud=[];
+    var cloudDel=[];try{cloudDel=JSON.parse((files['watchlist_deleted.json']||{}).content||'[]');}catch(e){}
+    if(!Array.isArray(cloudDel))cloudDel=[];
+    var seen={},out=[];
+    cloud.forEach(function(w){
+      var c6=String(w.code6||'').padStart(6,'0'),d=String(w.add_date||'').slice(0,10);
+      if(!/^\d{6}$/.test(c6)||!/^\d{4}-\d{2}-\d{2}$/.test(d))return;
+      if(delCode&&c6===delCode)return; // 本次操作要移除的股票：云端记录一并清除
+      var k=c6+'@'+d;
+      if(wdSet.has(k)||seen[k])return;
+      seen[k]=1;
+      var rec={code6:c6,name:w.name||'',add_date:d};
+      if(w.sell_date){ // 保留云端卖出标记，不冲掉
+        rec.sell_date=String(w.sell_date).slice(0,10);
+        if(w.sell_close!=null)rec.sell_close=w.sell_close;
+        if(w.sell_price_date)rec.sell_price_date=String(w.sell_price_date).slice(0,10);
+      }
+      out.push(rec);
+    });
+    wm.forEach(function(w){
+      var k=wkey(w);
+      if(wdSet.has(k)||seen[k])return;
+      seen[k]=1;
+      out.push({code6:String(w.code6).padStart(6,'0'),name:w.name||'',add_date:String(w.add_date||'').slice(0,10)});
+    });
+    // 已删清单：云端原有 ∪ 本机删除 − 活跃键（防“删了又回来”与两端互相隐藏）
+    var active={};out.forEach(function(w){active[w.code6+'@'+w.add_date]=1;});
+    var delFinal=[],seenD={};
+    cloudDel.concat(Array.from(wdSet)).forEach(function(k){if(!active[k]&&!seenD[k]){seenD[k]=1;delFinal.push(k);}});
+    var body={files:{}};
+    body.files['watchlist.json']={content:JSON.stringify(out,null,2)};
+    body.files['watchlist_deleted.json']={content:JSON.stringify(delFinal,null,2)};
+    return ghFetch('https://api.github.com/gists/'+GID,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},t);
+  }).catch(function(){});
+}
+WBTN.addEventListener('click',function(){
+  if(inWatch()){
+    // 移除：本机记录清空，该股全部键记入已删清单，云端同步删
+    var oldKeys=wm.filter(function(w){return String(w.code6).padStart(6,'0')===code;}).map(wkey);
+    wm=wm.filter(function(w){return String(w.code6).padStart(6,'0')!==code;});
+    oldKeys.forEach(function(k){wdSet.add(k);});
+    cloudKeys.forEach(function(k){if(String(k.split('@')[0])===code)wdSet.add(k);});
+    lsS('watch_manual',wm);lsS('watch_deleted',Array.from(wdSet));
+    refreshBtn();pushSilent(code);
+  }else{
+    // 加入：记本机清单，同键移出已删清单（同日删后重加场景），云端合并推送
+    var w={code6:code,name:document.getElementById('nm').textContent||'',add_date:todayStr()};
+    wm.push(w);wdSet.delete(wkey(w));
+    lsS('watch_manual',wm);lsS('watch_deleted',Array.from(wdSet));
+    refreshBtn();pushSilent();
+  }
+});
+function initWatch(){refreshBtn();cloudState();}
 function canvasBg(){var cv=document.getElementById('cv');var ctx=cv.getContext('2d');ctx.fillStyle='#161b22';ctx.fillRect(0,0,cv.width,cv.height);return ctx;}
 function drawFail(){var ctx=canvasBg();ctx.fillStyle='#8b949e';ctx.font='20px sans-serif';ctx.textAlign='center';ctx.fillText('走势图加载失败',ctx.canvas.width/2,ctx.canvas.height/2);}
 // ══ 图表框架：价格区 + 成交量区，返回坐标函数 ══
@@ -400,9 +497,9 @@ fetch('https://qt.gtimg.cn/q='+sym,{referrerPolicy:'no-referrer'})
   document.getElementById('amt').textContent=fmtAmt(parseFloat(f[37]||'0')*1e4);
   document.getElementById('tr').textContent=f[38]?f[38]+'%':'--';
   document.getElementById('amp').textContent=f[43]?f[43]+'%':'--';
-  showMain();loadChart(curP);loadPools();
- })
- .catch(function(){showErr('行情数据获取失败，请下拉刷新重试。');});
+   showMain();loadChart(curP);loadPools();initWatch();
+  })
+  .catch(function(){showErr('行情数据获取失败，请下拉刷新重试。');});
 })();
 </script>
 </body>
